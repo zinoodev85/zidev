@@ -8,7 +8,7 @@ right. Claude Code hooks report each session's status to ~/.zidev/status.
   zidev              start (restoring saved sessions) or attach
   zidev DIR          the same, showing DIR's project (its first session); a new project if it is none
   zidev start        start the server in the background, without attaching
-  zidev new [DIR] [--prompt TEXT] [--resume CLAUDE_ID] [--title TEXT] [--env K=V]... [--keep] [--json] [--investor] [--qwen] [--opencode]
+  zidev new [DIR] [--prompt TEXT] [--resume CLAUDE_ID] [--title TEXT] [--env K=V]... [--claude-arg ARG]... [--keep] [--json] [--investor] [--qwen] [--opencode]
                      new session in DIR (default: current dir); TEXT is Claude's first message; --qwen: Qwen Code runs in it; --opencode: opencode runs in it; --resume: resumes that
                      Claude session (a cold one, no process and transcript idle 60+ min, is refused, exit 4;
                      --investor: only for the investor's own click (dash2 open)); --env: exported to its Claude on every start; --keep: never standby;
@@ -1016,7 +1016,7 @@ def restart_claude(s, wid):
     select_tab(claude)
 
 
-def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, keep=False, agent=None):
+def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, keep=False, agent=None, claude_args=None):
     cwd = os.path.realpath(os.path.expanduser(cwd))
     s = {"id": str(uuid.uuid4()), "cwd": cwd, "title": title, "created": time.time()}
     if prompt:
@@ -1029,6 +1029,8 @@ def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, 
         s["keep"] = True  # never standby
     if agent:
         s["agent"] = agent  # "qwen": Qwen Code runs in it, not Claude (ZQ1); "opencode": opencode (ZQ2)
+    if claude_args:
+        s["claude_args"] = list(claude_args)  # appended to Claude's command line on every start
     if cwd in stopped_projects(load_state()):  # a new session brings the project back
         unarchive_project(cwd)
     with edit_state() as d:
@@ -1815,11 +1817,11 @@ def refuse_cold(cid):
 
 def cmd_new(args):
     opts = {"--prompt": None, "--resume": None, "--title": ""}
-    env = {}
+    env, claude_args = {}, []
     rest, i = [], 0
     while i < len(args):
         a = args[i]
-        if a in opts or a == "--env":
+        if a in opts or a in ("--env", "--claude-arg"):
             if i + 1 >= len(args):
                 sys.exit(f"zidev new: {a} needs a value")
             if a == "--env":
@@ -1827,6 +1829,8 @@ def cmd_new(args):
                 if not k or not eq:
                     sys.exit("zidev new: --env needs K=V")
                 env[k] = v
+            elif a == "--claude-arg":
+                claude_args.append(args[i + 1])  # one extra argument of Claude's command line, on every start
             else:
                 opts[a] = args[i + 1]
             i += 2
@@ -1843,7 +1847,7 @@ def cmd_new(args):
     if as_json and not server_running():
         ensure_server()
     s = new_session(rest[0] if rest else os.getcwd(), select=not as_json, prompt=opts["--prompt"],
-                    resume=opts["--resume"], title=opts["--title"], env=env, keep=keep, agent=agent)
+                    resume=opts["--resume"], title=opts["--title"], env=env, keep=keep, agent=agent, claude_args=claude_args)
     if as_json:
         print(json.dumps({"id": s["id"], "claude_id": read_status(s["id"]).get("claude_id", "")}))
     else:
@@ -2235,6 +2239,8 @@ def cmd_run(zid):
         name = "Qwen" if qwen else "Claude"
         args = [shutil.which(QWEN) or QWEN] if qwen else [claude_bin(), "--settings", HOOK_SETTINGS]
         args += ["--resume" if saved or forced else "--session-id", cid]
+        if not qwen:
+            args += list(s.get("claude_args") or [])
         if qwen:
             os.environ["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = HOOK_SETTINGS
         opencode = s.get("agent") == "opencode"  # ZQ2: it makes the session of that id, or goes on with it
