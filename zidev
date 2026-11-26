@@ -1060,7 +1060,15 @@ def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, 
     return s
 
 
-def close_session(zid):
+def log_close(zid, by):
+    """Log who closed a session: our pid and its parent's command line."""
+    ppid = os.getppid()
+    r = subprocess.run(["ps", "-o", "command=", "-p", str(ppid)], capture_output=True, text=True)
+    log(f"close {zid} by pid={os.getpid()} ppid={ppid} parent={r.stdout.strip()} caller={by}")
+
+
+def close_session(zid, by="?"):
+    log_close(zid, by)
     for s in load_state()["sessions"]:
         if s["id"] == zid:
             stop_opencode(s)  # its work runs in opencode's server, not in the pane
@@ -1385,6 +1393,7 @@ def remove_project(cwd):
         for key in ("changes", "changes_open", "commits_open", "links_open", "asleep"):
             d[key] = [c for c in d.get(key, []) if c != cwd]
     for zid in zids:
+        log_close(zid, "remove_project")
         for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
             with contextlib.suppress(OSError):
                 os.remove(path)
@@ -1953,7 +1962,7 @@ def cmd_close(args):
     if not any(s["id"] == args[0] for s in load_state()["sessions"]):
         print(f"zidev close: no session {args[0]}", file=sys.stderr)
         sys.exit(3)
-    close_session(args[0])
+    close_session(args[0], "cmd_close")
 
 
 def cmd_list(args):
@@ -2311,7 +2320,7 @@ def cmd_run(zid):
         set_status(zid, "exited")
         print(f"\n\033[2m{name} exited.  \033[0m[enter] restart   [x] close session\n")
         if read_key() in ("x", "X"):
-            close_session(zid)
+            close_session(zid, "exited-prompt")
             return
 
 
@@ -4130,6 +4139,8 @@ def cmd_hook():
         ev = json.load(sys.stdin)
     except ValueError:
         return
+    if not any(s["id"] == zid for s in load_state()["sessions"]):
+        return  # a closed session must not get its status file back
     os.makedirs(STATUS_DIR, exist_ok=True)
     name = ev.get("hook_event_name")
     tool = ev.get("tool_name", "")
@@ -5155,7 +5166,7 @@ class Sidebar:
             close_tab(v["pane"])
         elif ch in (ord("x"), ord("X")) and kind == "session":
             if ch == ord("X") or self.confirm(f"close '{title_of(v, self.status.get(v['id'], {}))[:14]}'?", "x"):
-                close_session(v["id"])
+                close_session(v["id"], "sidebar-x")
         elif ch in (ord("x"), ord("X")) and kind in ("project", "asleep"):
             n = sum(s["cwd"] == v for s in load_state()["sessions"])  # a sleeping one's are not in self.data
             if ch == ord("X") or not n or self.confirm(
