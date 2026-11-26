@@ -8,11 +8,13 @@ right. Claude Code hooks report each session's status to ~/.zidev/status.
   zidev              start (restoring saved sessions) or attach
   zidev DIR          the same, showing DIR's project (its first session); a new project if it is none
   zidev start        start the server in the background, without attaching
-  zidev new [DIR] [--prompt TEXT] [--resume CLAUDE_ID] [--title TEXT] [--env K=V]... [--claude-arg ARG]... [--keep] [--json] [--investor] [--qwen] [--opencode]
-                     new session in DIR (default: current dir); TEXT is Claude's first message; --qwen: Qwen Code runs in it; --opencode: opencode runs in it; --resume: resumes that
+  zidev new [DIR] [--prompt TEXT] [--resume CLAUDE_ID] [--title TEXT] [--project PROJECT_DIR] [--env K=V]... [--claude-arg ARG]... [--keep] [--json] [--investor] [--qwen] [--opencode]
+                     new session in DIR (default: current dir), listed under PROJECT_DIR's project when --project is given
+                     (Claude still runs in DIR; `zidev project ZID PROJECT_DIR` does that for a running session); TEXT is Claude's first message; --qwen: Qwen Code runs in it; --opencode: opencode runs in it; --resume: resumes that
                      Claude session (a cold one, no process and transcript idle 60+ min, is refused, exit 4;
                      --investor: only for the investor's own click (dash2 open)); --env: exported to its Claude on every start; --keep: never standby;
                      --json: prints {"id", "claude_id"}, shows nothing
+  zidev project ZID DIR  list a running session under DIR's project (its Claude keeps its folder)
   zidev say ZID TEXT   type TEXT into that session's Claude as one message and submit it (wakes it first)
   zidev rename-project [DIR] NAME   show a project under NAME ("" gives back the folder's name)
   zidev archive DIR / unarchive DIR   hide a project (its sessions stop) / bring it back
@@ -241,9 +243,14 @@ def add_sidebar(wid):
     tmux("split-window", "-h", "-b", "-d", "-l", str(sidebar_width()), "-t", wid, self_cmd("sidebar"))
 
 
+def run_dir(s):
+    """Where a session's Claude runs: its project folder, unless `zidev new DIR --project P` put it elsewhere."""
+    return s.get("run_dir") or s["cwd"]
+
+
 def spawn_window(s, select=False):
     out = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}", "-t", f"{SESSION}:",
-               "-c", s["cwd"], "-e", f"ZIDEV_ID={s['id']}", "-n", project_name(s["cwd"]),
+               "-c", run_dir(s), "-e", f"ZIDEV_ID={s['id']}", "-n", project_name(s["cwd"]),
                self_cmd("run", s["id"]))
     if not out:
         return None
@@ -884,7 +891,7 @@ You are inside zidev when `ZIDEV_ID` is set: it is your session's id. Your proje
 - Rename your project in the sidebar (the folder stays): `zidev rename-project "Name"`; `""` gives back the folder name.
 - A new session in another folder: `zidev new DIR`. Give it its task right away: `zidev new DIR --prompt "…"`
   (Claude's first message, sent when the session starts). More: `--resume CLAUDE_ID` (resume that Claude session; a cold one, no process and transcript idle 60+ min, is refused with exit 4, `--investor` is only for the investor's own click),
-  `--title TEXT`, `--env K=V` (repeatable, exported to its Claude), `--keep` (never standby), `--json`
+  `--title TEXT`, `--project PROJECT_DIR` (Claude runs in DIR, the session is listed under PROJECT_DIR's project; `zidev project ZID PROJECT_DIR` moves a running one), `--env K=V` (repeatable, exported to its Claude), `--keep` (never standby), `--json`
   (prints `{"id": ZID, "claude_id": CID}`, shows nothing).
 - Type a message into a session's Claude: `zidev say ZID TEXT` (multiline is one message; a session in standby or
   exited is woken first; a busy Claude queues it).
@@ -993,7 +1000,7 @@ def ensure_server():
     wins = session_windows()
     d = load_state()
     for s in d["sessions"]:
-        if s["id"] not in wins and os.path.isdir(s["cwd"]) and s["cwd"] not in stopped_projects(d):
+        if s["id"] not in wins and os.path.isdir(run_dir(s)) and s["cwd"] not in stopped_projects(d):
             wins[s["id"]] = spawn_window(s)
     restore_tabs()
     ensure_project_tabs()
@@ -1011,14 +1018,17 @@ def sidebar_width():
 
 def restart_claude(s, wid):
     claude = (claude_tab(s["id"]) or {}).get("pane", f"{wid}.1")
-    tmux("respawn-pane", "-k", "-t", claude, "-c", s["cwd"], "-e", f"ZIDEV_ID={s['id']}",
+    tmux("respawn-pane", "-k", "-t", claude, "-c", run_dir(s), "-e", f"ZIDEV_ID={s['id']}",
          self_cmd("run", s["id"]))
     select_tab(claude)
 
 
-def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, keep=False, agent=None, claude_args=None):
+def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, keep=False, agent=None, claude_args=None, project=None):
     cwd = os.path.realpath(os.path.expanduser(cwd))
     s = {"id": str(uuid.uuid4()), "cwd": cwd, "title": title, "created": time.time()}
+    if project:  # listed under PROJECT's project; Claude still runs in DIR
+        s["run_dir"], cwd = cwd, os.path.realpath(os.path.expanduser(project))
+        s["cwd"] = cwd
     if prompt:
         s["prompt"] = prompt  # Claude's first message, sent once on its first start
     if resume:
@@ -1816,7 +1826,7 @@ def refuse_cold(cid):
 
 
 def cmd_new(args):
-    opts = {"--prompt": None, "--resume": None, "--title": ""}
+    opts = {"--prompt": None, "--resume": None, "--title": "", "--project": None}
     env, claude_args = {}, []
     rest, i = [], 0
     while i < len(args):
@@ -1847,7 +1857,7 @@ def cmd_new(args):
     if as_json and not server_running():
         ensure_server()
     s = new_session(rest[0] if rest else os.getcwd(), select=not as_json, prompt=opts["--prompt"],
-                    resume=opts["--resume"], title=opts["--title"], env=env, keep=keep, agent=agent, claude_args=claude_args)
+                    resume=opts["--resume"], title=opts["--title"], env=env, keep=keep, agent=agent, claude_args=claude_args, project=opts["--project"])
     if as_json:
         print(json.dumps({"id": s["id"], "claude_id": read_status(s["id"]).get("claude_id", "")}))
     else:
@@ -1871,6 +1881,30 @@ def say_ready(zid):
                 return True
         time.sleep(0.2)
     return False
+
+
+def cmd_project(args):
+    """zidev project ZID PROJECT_DIR: list a running session under PROJECT_DIR's project; its Claude keeps its folder."""
+    if len(args) != 2:
+        sys.exit("usage: zidev project ZID PROJECT_DIR")
+    zid, proj = args[0], os.path.realpath(os.path.expanduser(args[1]))
+    s = session_of(zid)
+    if not s:
+        sys.exit(f"zidev project: no session {zid}")
+    with edit_state() as d:
+        for x in d["sessions"]:
+            if x["id"] == zid:
+                x["run_dir"] = x.get("run_dir") or x["cwd"]
+                x["cwd"] = proj
+        if proj not in d["projects"]:
+            d["projects"].append(proj)
+    if server_running():
+        for tab in (t for t in all_tabs() if t["owner"] == zid):
+            tmux("set", "-p", "-t", tab["pane"], "@zidev_project", proj)
+        wid = session_windows().get(zid)
+        if wid:
+            tmux("rename-window", "-t", wid, project_name(proj))
+        ensure_project_tabs()
 
 
 def cmd_say(args):
@@ -2265,7 +2299,7 @@ def cmd_run(zid):
         if opencode:
             watch.start()
         try:
-            subprocess.call(args, cwd=s["cwd"])
+            subprocess.call(args, cwd=run_dir(s))
         except OSError as e:
             print(f"\033[31mcan't start {name}: {e}\033[0m  (is `{args[0]}` on PATH? zidev doctor checks)")
         if opencode:
@@ -7299,6 +7333,8 @@ def main():
         cmd_new(args[1:])
     elif cmd == "say":
         cmd_say(args[1:])
+    elif cmd == "project":
+        cmd_project(args[1:])
     elif cmd == "close":
         cmd_close(args[1:])
     elif cmd == "rename-project":
