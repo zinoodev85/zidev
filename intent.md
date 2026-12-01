@@ -64,6 +64,9 @@ While `/zidev done` waits for its MR, each hourly check rebases the branch onto 
 ZQ1 **Qwen sessions.**
 An option to run Qwen sessions in a project, via Qwen Code.
 
+ZQ2 **opencode sessions.**
+An opencode command: it opens an opencode session in the project.
+
 ## Done
 
 ZD1 **Done takes an open MR.**
