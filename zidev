@@ -74,7 +74,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.24"
+VERSION = "0.1.29"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -1049,6 +1049,9 @@ def new_session(cwd, select=True, prompt=None, resume=None, title="", env=None, 
 
 
 def close_session(zid):
+    for s in load_state()["sessions"]:
+        if s["id"] == zid:
+            stop_opencode(s)  # its work runs in opencode's server, not in the pane
     with edit_state() as d:
         d["sessions"] = [s for s in d["sessions"] if s["id"] != zid]
     for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
@@ -1288,6 +1291,9 @@ def archive_project(cwd, key="archived"):
 
 def stop_project(cwd, zids):
     """Stop a project's session windows (zids), its tabs and what they left running."""
+    for s in load_state()["sessions"]:
+        if s["id"] in zids:
+            stop_opencode(s)
     wins = {w for z, w in session_windows().items() if z in zids}
     panes = []  # the pids of its panes: tmux stops them
     for line in (tmux("list-panes", "-a", "-F", "#{pane_pid}\t#{window_id}\t#{@zidev_project}") or "").splitlines():
@@ -1890,11 +1896,16 @@ def cmd_say(args):
         state = "up"   # Claude is up: type at once (a busy screen never settles)
     if state != "up" and not say_ready(zid):
         sys.exit(f"zidev say: Claude of {zid} did not start")
+    opencode = s.get("agent") == "opencode"
+    if opencode and say_opencode(s, text):
+        return
     buf = f"zidev-say-{os.getpid()}"
     subprocess.run(["tmux", "-L", SOCKET, "load-buffer", "-b", buf, "-"], input=text, text=True, check=True)
     tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", pane)  # bracketed paste: newlines stay inside one message
     time.sleep(0.4)
     tmux("send-keys", "-t", pane, "Enter")
+    if opencode and not wait_for(lambda: opencode_api(f"/api/session/ses_{zid}", env=s.get("env")), 5):
+        tmux("send-keys", "-t", pane, "Enter")  # opencode can drop an Enter right after a paste
 
 
 def cmd_close(args):
@@ -2119,7 +2130,7 @@ def standby_reason(zid, st, pane_pid, now=None):
     session = next((x for x in load_state()["sessions"] if x["id"] == zid), {})
     if session.get("keep"):
         return "kept"
-    if session.get("agent") == "opencode":  # it reports no state: it may be working
+    if session.get("agent") == "opencode":  # its state is asked, not reported: it may be working
         return "opencode"
     if st.get("state") in ("working", "waiting"):
         return st["state"]
@@ -2243,10 +2254,17 @@ def cmd_run(zid):
         os.environ["CLAUDE_CODE_NO_FLICKER"] = "1"  # fullscreen: scrolling keeps the prompt (ZI98)
         os.environ.update(s.get("env") or {})
         set_status(zid, "idle" if opencode else "starting")  # opencode has no hooks to report its state
+        stop = threading.Event()
+        watch = threading.Thread(target=watch_opencode, args=(zid, stop), daemon=True)
+        if opencode:
+            watch.start()
         try:
             subprocess.call(args, cwd=s["cwd"])
         except OSError as e:
             print(f"\033[31mcan't start {name}: {e}\033[0m  (is `{args[0]}` on PATH? zidev doctor checks)")
+        if opencode:
+            stop.set()
+            watch.join()
         if os.path.exists(f"{STANDBY_DIR}/{zid}"):  # stopped for standby, not by its user
             wait_standby(zid)
             continue
@@ -4107,14 +4125,117 @@ def cmd_hook():
     if name == "UserPromptSubmit" and not st.get("prompt"):
         st["prompt"] = " ".join(str(ev.get("prompt", "")).split())[:80]
     if state:
-        if state != st.get("state"):
-            st["since"] = time.time()
-            if state in ("waiting", "done", "error"):
-                notify(zid, st, state, detail)
-            if state in ("done", "error") and st.get("state") == "working":
-                chime()
-        st["state"], st["detail"] = state, detail or ""
+        change_state(zid, st, state, detail)
     write_json(path, st)
+
+
+def change_state(zid, st, state, detail):
+    """Put a session's new state into its status st; a change notifies and chimes."""
+    if state != st.get("state"):
+        st["since"] = time.time()
+        if state in ("waiting", "done", "error"):
+            notify(zid, st, state, detail)
+        if state in ("done", "error") and st.get("state") == "working":
+            chime()
+    st["state"], st["detail"] = state, detail or ""
+
+
+OPENCODE_POLL_S = 2  # how often an opencode session's state is asked from its server
+
+
+def opencode_api(path, *, method="GET", body=None, env=None):
+    """What opencode's server answers to METHOD path (its "data"), or None when it gives no answer.
+    env: the session's own (--env), which picks its server."""
+    command = [shutil.which(OPENCODE) or OPENCODE, "api", method, path]
+    if body is not None:
+        command += ["-d", json.dumps(body)]
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=5,
+                             env={**os.environ, **(env or {})}).stdout
+        return json.loads(out).get("data")
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+
+
+_opencode_parents = {}  # an opencode session's parent never changes
+
+
+def opencode_parent(session_id, *, env):
+    """The id of the session that started this one (a subagent's), else None."""
+    if session_id not in _opencode_parents:
+        info = opencode_api(f"/api/session/{session_id}", env=env)
+        if not isinstance(info, dict):
+            return None  # no answer: asked again next time
+        _opencode_parents[session_id] = info.get("parentID")
+    return _opencode_parents[session_id]
+
+
+def opencode_descends(session_id, *, ancestor, env):
+    """session_id is ancestor, or a subagent's session it started (at any depth)."""
+    for _ in range(10):
+        if session_id == ancestor:
+            return True
+        session_id = opencode_parent(session_id, env=env)
+        if not session_id:
+            return False
+    return False
+
+
+def opencode_running(session_id, *, env=None):
+    """The ids of session_id and its subagents' sessions that run now (subagents run on after their parent
+    is done); None when the server gives no answer."""
+    active = opencode_api("/api/session/active", env=env)
+    if active is None:
+        return None
+    return [active_id for active_id in active if opencode_descends(active_id, ancestor=session_id, env=env)]
+
+
+def opencode_state(session_id):
+    """(state, detail) of an opencode session and its subagents, from its server; (None, "") when the
+    server gives no answer."""
+    running = opencode_running(session_id)
+    if running is None:
+        return None, ""
+    for asking in [session_id] + [r for r in running if r != session_id]:
+        requests = opencode_api(f"/api/session/{asking}/permission")
+        if requests:
+            return "waiting", f"allow {requests[0].get('action', '')}?"
+        if opencode_api(f"/api/session/{asking}/form"):
+            return "waiting", "has a question"
+    if running:
+        return "working", ""
+    return "done", ""
+
+
+def stop_opencode(s):
+    """An opencode session's work in opencode's server stops, its subagents' too; other sessions run on."""
+    if s.get("agent") != "opencode":
+        return
+    env = s.get("env")
+    for session_id in opencode_running(f"ses_{s['id']}", env=env) or []:
+        opencode_api(f"/api/session/{session_id}/interrupt", method="POST", env=env)
+
+
+def say_opencode(s, text):
+    """Send text to an opencode session through its server; False when the session is not made yet
+    (opencode makes it on its first message)."""
+    session_id, env = f"ses_{s['id']}", s.get("env")
+    if not opencode_api(f"/api/session/{session_id}", env=env):
+        return False
+    body = {"text": text, "delivery": "queue"}  # a busy agent gets it when done, as Claude does
+    return bool(opencode_api(f"/api/session/{session_id}/prompt", method="POST", body=body, env=env))
+
+
+def watch_opencode(zid, stop):
+    """ZQ3: opencode has no hooks, so its server is asked for the session's state, until stop is set."""
+    while not stop.wait(OPENCODE_POLL_S):
+        state, detail = opencode_state(f"ses_{zid}")
+        st = read_status(zid)
+        unused = state == "done" and st.get("state") not in ("working", "waiting")
+        if state is None or unused or state == st.get("state"):
+            continue
+        change_state(zid, st, state, detail)
+        write_json(f"{STATUS_DIR}/{zid}.json", st)
 
 
 CHIME = "/System/Library/Sounds/Tink.aiff"
@@ -5343,7 +5464,22 @@ exec sleep 3600
 """
 
 FAKE_OPENCODE = """#!/bin/sh
-# stands in for opencode: records its arguments
+# stands in for opencode: records its arguments; `api GET PATH` answers with what the test wrote for that path,
+# `api POST PATH -d BODY` is recorded and accepted
+if [ "$1" = api ] && [ "$2" = POST ]; then
+    echo "$3 $5" >> "$ZIDEV_HOME/opencode-posts"
+    echo '{"data": {"id": "inbox-1"}}'
+    exit
+fi
+if [ "$1" = api ]; then
+    case "$3" in
+        */permission) cat "$ZIDEV_HOME/opencode-permission" 2>/dev/null || echo '{"data": []}' ;;
+        */form) echo '{"data": []}' ;;
+        /api/session/active) cat "$ZIDEV_HOME/opencode-active" 2>/dev/null || echo '{"data": {}}' ;;
+        /api/session/*) cat "$ZIDEV_HOME/opencode-${3##*/}" 2>/dev/null || echo '{"error": "not found"}' ;;
+    esac
+    exit
+fi
 echo "$@" >> "$ZIDEV_HOME/opencode-args"
 exec sleep 3600
 """
@@ -7078,12 +7214,38 @@ esac
         zid11 = json.loads(z("new", proj5, "--json", "--opencode", "--prompt", "hi opencode").stdout)["id"]
         check("ZQ2: zidev new --opencode: opencode starts with the session's id and the prompt",
               wait(lambda: f"--session ses_{zid11} --prompt hi opencode" in qwen_file("opencode-args")))
+        # ZQ3: its state comes from opencode's server
+        write_json(f"{home}/opencode-active", {"data": {f"ses_{zid11}": {"type": "running"}}})
+        check("ZQ3: opencode's server lists the session as running: working",
+              wait(lambda: status(zid11).get("state") == "working", 10))
+        write_json(f"{home}/opencode-permission", {"data": [{"action": "bash"}]})
+        check("ZQ3: a pending permission request: waiting, with what it asks",
+              wait(lambda: status(zid11).get("state") == "waiting" and status(zid11).get("detail") == "allow bash?", 10))
+        os.remove(f"{home}/opencode-permission")
+        os.remove(f"{home}/opencode-active")
+        check("ZQ3: no longer listed as running: done", wait(lambda: status(zid11).get("state") == "done", 10))
         opencode_sessions = lambda: [x for x in read_json(f"{home}/sessions.json", {})["sessions"] if x.get("agent") == "opencode"]
         write_json(f"{home}/palette-pick.json", ["project", os.path.realpath(proj5)])
         t("send-keys", "-t", f"{active()}.0", "F12", "o")  # New opencode session in the right-click menu
         check("ZQ2: New opencode session in a project's menu: a second opencode session there",
               wait(lambda: len(opencode_sessions()) == 2 and qwen_file("opencode-args").count("--session") == 2))
         check("ZQ2: the sidebar marks an opencode session", wait(lambda: "opencode ·" in t("capture-pane", "-p", "-t", f"{active()}.0")))
+        write_json(f"{home}/opencode-ses_child", {"data": {"id": "ses_child", "parentID": f"ses_{zid11}"}})
+        write_json(f"{home}/opencode-ses_other", {"data": {"id": "ses_other"}})
+        write_json(f"{home}/opencode-active", {"data": {"ses_child": {"type": "running"}, "ses_other": {"type": "running"}}})
+        check("ZQ3: only its subagent's session runs: working",
+              wait(lambda: status(zid11).get("state") == "working", 10))
+        write_json(f"{home}/opencode-ses_{zid11}", {"data": {"id": f"ses_{zid11}"}})
+        said = z("say", zid11, "hello opencode").returncode == 0
+        prompt = f"/api/session/ses_{zid11}/prompt " + json.dumps({"text": "hello opencode", "delivery": "queue"})
+        check("zidev say into an opencode session: sent through its server, queued", said and prompt in qwen_file("opencode-posts"))
+        write_json(f"{home}/opencode-active", {"data": {f"ses_{zid11}": {}, "ses_child": {}, "ses_other": {}}})
+        z("close", zid11)
+        posts = qwen_file("opencode-posts")
+        check("zidev close of an opencode session: its work and its subagent's stop, not another session's",
+              f"/api/session/ses_{zid11}/interrupt" in posts and "/api/session/ses_child/interrupt" in posts
+              and "ses_other/interrupt" not in posts)
+        os.remove(f"{home}/opencode-active")
         check("doctor runs", "tools" in z("doctor").stdout)
     finally:
         if client:

@@ -67,6 +67,9 @@ An option to run Qwen sessions in a project, via Qwen Code.
 ZQ2 **opencode sessions.**
 An opencode command: it opens an opencode session in the project.
 
+ZQ3 **opencode status.**
+An opencode session reports its status (working, waiting, done) to zidev.
+
 ## Done
 
 ZD1 **Done takes an open MR.**
