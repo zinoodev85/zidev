@@ -1861,6 +1861,18 @@ def cmd_new(args):
     if "--opencode" in rest:
         agent = "opencode"
     rest = [a for a in rest if a not in ("--keep", "--json", "--investor", "--qwen", "--opencode")]
+    usage = ("usage: zidev new [DIR] [--prompt TEXT] [--resume ID] [--title T] [--project DIR] "
+             "[--env K=V] [--claude-arg A] [--keep] [--json] [--investor] [--qwen] [--opencode]")
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(usage)
+        return
+    bad = [a for a in rest if a.startswith("-")]
+    if bad:  # an unknown flag is never a folder: it once opened sessions in ./--help
+        sys.exit(f"zidev new: unknown option {bad[0]}\n{usage}")
+    if len(rest) > 1:
+        sys.exit(f"zidev new: one folder only, got {' '.join(rest)}\n{usage}")
+    if rest and not os.path.isdir(os.path.expanduser(rest[0])):
+        sys.exit(f"zidev new: no such folder {rest[0]}")
     if opts["--resume"] and not investor and is_cold(opts["--resume"]):
         refuse_cold(opts["--resume"])
     if as_json and not server_running():
