@@ -761,8 +761,11 @@ def repair_tabs():
     """Session windows whose shown tab died: their Claude (else the tab used last) fills them.
     A parked Claude whose session is gone: closed."""
     tabs, wins = all_tabs(), session_windows()
+    projects = load_state()["projects"]
     for t in tabs:
         if t["kind"] == "claude" and t["owner"] not in wins and not t["visible"]:
+            tmux("kill-pane", "-t", t["pane"])
+        elif t["kind"] != "claude" and not t["visible"] and t["project"] not in projects:  # a parked tab of a project zidev no longer has: its helper would run for ever
             tmux("kill-pane", "-t", t["pane"])
     for line in (tmux("list-panes", "-t", PARK, "-s", "-F", "#{pane_id}\t#{@zidev_side}\t#{@zidev_owner}") or "").splitlines():
         p, kind, owner = (line.split("\t") + ["", ""])[:3]  # tmux() strips an empty owner's tab
@@ -2276,6 +2279,7 @@ def cmd_run(zid):
     if read_status(zid).get("state") == "standby":  # was in standby when zidev stopped: stays so
         wait_standby(zid)
     checked = False  # the saved transcript is known not cold (or the investor woke it)
+    was_busy = read_status(zid).get("state") == "working"  # a restart resumes only what was mid-turn; the idle ones wait in standby, so 17 Claudes do not start at once
     while True:
         s = next((s for s in load_state()["sessions"] if s["id"] == zid), None)
         if not s:
@@ -2286,7 +2290,7 @@ def cmd_run(zid):
         # Claude saves a session only after its first message; an unused one can't be resumed
         saved = claude_transcript(cid)
         forced = s.get("resume")  # zidev new --resume: its first start resumes (already checked by cmd_new)
-        if saved and not forced and not checked and is_cold(cid):  # after a restart: no resume by itself
+        if saved and not forced and not checked and (is_cold(cid) or not was_busy):  # after a restart: no resume by itself
             set_status(zid, "standby")
             wait_standby(zid)  # the investor shows it or presses a key
         checked = True
@@ -7238,7 +7242,7 @@ esac
         check("close: the session and its window are gone, no such session exits 3",
               r8.returncode == 0 and wait(lambda: zid7 not in wins()) and zid7 not in
               [x["id"] for x in read_json(f"{home}/sessions.json", {})["sessions"]] and z("close", zid7).returncode == 3)
-        # pane loop on (re)start: a cold saved transcript goes to standby, a warm one resumes (W1000)
+        # pane loop on (re)start: a cold or idle saved transcript goes to standby, one that was mid-turn resumes (W1000)
         zid9 = json.loads(z("new", proj5, "--json", "--keep", "--env", "ZIDEV_TEST_SAY=3").stdout)["id"]
         wait(lambda: zid9 in wins() and f"--session-id {zid9}" in args())
         pane9 = f"{wins().get(zid9)}.1"
@@ -7257,8 +7261,14 @@ esac
         wait(lambda: status(zid9).get("claude_id") == "cid-1")  # the fake Claude reports the test's id as its own
         fake_transcript("cid-1", 1)
         resumes = args().count("--resume cid-1")
+        write_json(f"{home}/status/{zid9}.json", {**status(zid9), "state": "idle"})
         restart9()
-        check("pane loop restart: a warm saved transcript resumes at once, no standby",
+        wait(lambda: status(zid9).get("state") == "standby", 15)
+        check("pane loop restart: a warm but idle session goes to standby too (no 17 Claudes at once)",
+              status(zid9).get("state") == "standby" and args().count("--resume cid-1") == resumes)
+        write_json(f"{home}/status/{zid9}.json", {**status(zid9), "state": "working"})
+        restart9()
+        check("pane loop restart: a session that was mid-turn resumes at once, no standby",
               wait(lambda: args().count("--resume cid-1") == resumes + 1) and status(zid9).get("state") != "standby")
         z("close", zid9)
         # ZQ1: a Qwen session runs Qwen Code, with zidev's hooks
