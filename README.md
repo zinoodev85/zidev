@@ -19,11 +19,7 @@ Needs macOS and iTerm. Brings tmux, Python and the viewers (bat, delta, glow, mi
 
 ## Skills
 
-`skills/` holds agent skills that come with zidev. Install one with a link; `git pull` then keeps it current:
-
-```
-ln -s $PWD/skills/artifact ~/.claude/skills/artifact
-```
+`skills/` holds agent skills that come with zidev. On start zidev links each one into `~/.claude/skills/`, so `git pull` keeps it current (a skill of that name already there is left alone).
 
 - `artifact`: an HTML page about a topic: presentation, questions page, status page or report with charts. Publishes with the `publish-artifact` skill.
 

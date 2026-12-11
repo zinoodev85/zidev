@@ -983,6 +983,18 @@ def install_skill():
         os.makedirs(SKILL_DIR, exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
+    link_skills()
+
+
+def link_skills():
+    """ZI103: each skill in the repo's skills/ gets a link beside zidev's own (~/.claude/skills/NAME), so
+    git pull keeps it current. A skill of that name the user has there already is left alone."""
+    src, dest = os.path.join(HERE, "skills"), os.path.dirname(SKILL_DIR)
+    for name in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+        link = os.path.join(dest, name)
+        if os.path.isfile(os.path.join(src, name, "SKILL.md")) and not os.path.lexists(link):
+            with contextlib.suppress(OSError):
+                os.symlink(os.path.join(src, name), link)
 
 
 def ensure_server():
@@ -5885,6 +5897,8 @@ def cmd_selftest():
         skill = lambda: open(f"{root}/skill/SKILL.md").read() if os.path.exists(f"{root}/skill/SKILL.md") else ""
         check("start writes the agent skill (keys and CLI from this source)",
               "name: zidev" in skill() and "rename-project" in skill() and "cmd-b" in skill() and SELF in skill())
+        check("ZI103: start links the repo's skills beside zidev's own",
+              os.path.realpath(f"{root}/artifact") == os.path.join(HERE, "skills", "artifact"))
         wid = wins().get(zid, "")
         args = lambda: open(f"{home}/claude-args").read()
         check("claude runs with hook settings", wait(lambda: "--settings" in args()))
