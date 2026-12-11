@@ -17,6 +17,16 @@ brew install --cask claude-code   # if not there yet
 Needs macOS and iTerm. Brings tmux, Python and the viewers (bat, delta, glow, micro, eza, fd, fzf, rg).
 `zidev doctor` checks the setup. From source: link `zidev` into your PATH (`ln -s $PWD/zidev ~/.local/bin/`).
 
+## Skills
+
+`skills/` holds agent skills that come with zidev. Install one with a link; `git pull` then keeps it current:
+
+```
+ln -s $PWD/skills/artifact ~/.claude/skills/artifact
+```
+
+- `artifact`: an HTML page about a topic: presentation, questions page, status page or report with charts. Publishes with the `publish-artifact` skill.
+
 ## App
 
 **zidev.app**: zidev in a window of its own, with its own Dock icon. `brew install` brings it ready built (no Xcode tools needed); `zidev app` puts it

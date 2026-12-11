@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Report</title>
+<style>
+  :root {
+    --background: #fbf9f6;
+    --ink: #262338;
+    --muted: #7b778f;
+    --line: #ebe7f0;
+    --violet: #e7e1fb; --violet-strong: #6a56c9;
+    --mint: #d9f2e6; --mint-strong: #2f8f68;
+    --peach: #ffe4d6; --peach-strong: #c9683a;
+    --sky: #dcebfb; --sky-strong: #3f7cc0;
+    --butter: #fdf2cc; --butter-strong: #a07c12;
+    --rose: #fde0e6; --rose-strong: #c2506b;
+    --shadow: 0 1px 2px rgba(38, 35, 56, .04), 0 12px 32px rgba(38, 35, 56, .06);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--background); color: var(--ink); font: 16px/1.5 Inter, system-ui, -apple-system, sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 72px 20px 120px; }
+  .hero { position: relative; margin-bottom: 40px; }
+  .hero::before, .hero::after { content: ""; position: absolute; z-index: -1; border-radius: 50%; filter: blur(60px); opacity: .7; }
+  .hero::before { width: 260px; height: 200px; background: var(--violet); top: -40px; left: -60px; }
+  .hero::after { width: 220px; height: 180px; background: var(--mint); top: 20px; right: -20px; }
+  .pill { display: inline-block; padding: 4px 12px; border-radius: 999px; background: var(--violet); color: var(--violet-strong); font-size: 13px; font-weight: 600; }
+  h1 { margin: 16px 0 8px; font-size: clamp(32px, 6vw, 46px); line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; }
+  h2 { margin: 12px 0 6px; font-size: clamp(22px, 3.6vw, 28px); line-height: 1.2; letter-spacing: -0.02em; }
+  h3 { margin: 24px 0 8px; font-size: 16px; }
+  mark { background: linear-gradient(transparent 55%, var(--butter) 55%); color: inherit; }
+  .subline { margin: 0; color: var(--muted); max-width: 680px; }
+  .lead { margin: 0 0 20px; color: var(--muted); }
+  section.card { background: white; border-radius: 26px; box-shadow: var(--shadow); padding: 28px; margin: 0 0 24px; }
+  section.card > * + :not(details):not(h2):not(h3) { margin-top: 20px; }
+  section.card > .legend + .chart, section.card > h2 + .lead { margin-top: 4px; }
+  .note { margin: 12px 0 0; color: var(--muted); font-size: 14px; }
+  .tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--butter); color: var(--butter-strong); font-size: 12px; font-weight: 600; vertical-align: middle; }
+  .violet { background: var(--violet); color: var(--violet-strong); }
+  .mint { background: var(--mint); color: var(--mint-strong); }
+  .peach { background: var(--peach); color: var(--peach-strong); }
+  .sky { background: var(--sky); color: var(--sky-strong); }
+  .butter { background: var(--butter); color: var(--butter-strong); }
+  .rose { background: var(--rose); color: var(--rose-strong); }
+
+  /* Context: steps and words */
+  .steps { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; margin: 8px 0 20px; }
+  .step { flex: 1 1 160px; border-radius: 18px; padding: 14px 16px; }
+  .step b { display: block; font-size: 15px; }
+  .step span { display: block; font-size: 14px; opacity: .9; color: var(--ink); }
+  .words { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  .words dt { font-weight: 600; }
+  .words dd { margin: 0; color: var(--muted); }
+
+  /* Stat tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .tile { border-radius: 20px; padding: 16px 18px; background: var(--background); }
+  .tile .label { font-size: 13px; color: var(--muted); font-weight: 600; }
+  .tile .value { font-size: 34px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+  .tile .small { font-size: 13px; color: var(--muted); }
+
+  /* Horizontal bars (HTML, so they reflow on a phone) */
+  .bars { display: grid; gap: 10px; }
+  .bar-row { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 12px; align-items: center; }
+  .bar-label { font-size: 14px; overflow-wrap: anywhere; }
+  .bar-track { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .bar { height: 20px; min-width: 2px; border-radius: 0 4px 4px 0; cursor: default; }
+  .bar-value { font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* Split bar: one whole, cut into parts */
+  .split { display: flex; gap: 2px; height: 28px; margin: 4px 0 12px; }
+  .split > div { min-width: 2px; }
+  .split > div:first-child { border-radius: 6px 0 0 6px; }
+  .split > div:last-child { border-radius: 0 6px 6px 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; margin: 0 0 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; }
+  .legend b { font-variant-numeric: tabular-nums; }
+
+  /* SVG charts, drawn at the width of their box */
+  .chart { width: 100%; min-height: 220px; }
+  .chart svg { display: block; overflow: visible; }
+  .chart text { font: 12px Inter, system-ui, sans-serif; fill: var(--muted); }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .end-label { fill: var(--ink); font-weight: 600; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  th.number, td.number { text-align: right; }
+  th button { all: unset; cursor: pointer; }
+  th button:focus-visible { outline: 2px solid var(--violet-strong); border-radius: 4px; }
+  th button::after { content: " ↕"; opacity: .35; }
+  th[aria-sort="ascending"] button::after { content: " ↑"; opacity: 1; }
+  th[aria-sort="descending"] button::after { content: " ↓"; opacity: 1; }
+  tbody tr:hover { background: var(--background); }
+  details.as-table { margin-top: 12px; }
+  details.as-table summary { cursor: pointer; color: var(--violet-strong); font-size: 14px; font-weight: 600; }
+
+  /* Change against the period before, with an arrow and a word, never colour alone */
+  .change { display: inline-block; margin-top: 6px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .change.better { background: var(--mint); color: var(--mint-strong); }
+  .change.worse { background: var(--rose); color: var(--rose-strong); }
+  .change.same { background: var(--line); color: var(--muted); }
+
+  /* Ranked list: the biggest first, a bar for its share */
+  .ranked { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .ranked li { display: grid; grid-template-columns: 36px 1fr auto; gap: 4px 14px; align-items: start; padding: 16px; border-radius: 20px; background: var(--background); }
+  .ranked .rank { grid-row: span 3; width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; background: var(--violet); color: var(--violet-strong); }
+  .ranked .title { font-weight: 600; }
+  .ranked .value { text-align: right; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; white-space: nowrap; }
+  .ranked .small { grid-column: 2 / 4; color: var(--muted); font-size: 14px; }
+  .ranked .share { grid-column: 2 / 4; height: 8px; border-radius: 999px; background: white; overflow: hidden; }
+  .ranked .share div { height: 100%; border-radius: 999px; }
+  .chips { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; vertical-align: middle; }
+  .chip { padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+
+  /* Tabs: one view at a time, e.g. weekly and daily */
+  .tabs [role="tablist"] { display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--background); margin-bottom: 12px; }
+  .tabs [role="tab"] { border: 0; background: none; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 14px; color: var(--muted); cursor: pointer; }
+  .tabs [role="tab"][aria-selected="true"] { background: white; color: var(--ink); font-weight: 600; box-shadow: var(--shadow); }
+  .scale { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 18px; border: 1px solid var(--line); margin: 0 0 10px; }
+  .scale button { white-space: nowrap; border: 0; background: none; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
+  .scale button[aria-pressed="true"] { background: var(--violet); color: var(--violet-strong); font-weight: 600; }
+  details.more > summary { cursor: pointer; font-weight: 600; font-size: 18px; letter-spacing: -0.01em; }
+  details.more[open] > summary { margin-bottom: 16px; }
+
+  #tip { position: fixed; z-index: 10; pointer-events: none; background: var(--ink); color: white; font-size: 13px; line-height: 1.4; padding: 8px 10px; border-radius: 10px; max-width: 260px; box-shadow: var(--shadow); }
+  @media (max-width: 520px) {
+    section.card { padding: 20px 16px; border-radius: 22px; }
+    .bar-row { grid-template-columns: 1fr; gap: 2px; }
+  }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<div id="tip" hidden></div>
+
+<script>
+// Helpers. Each returns an HTML string. Keep this block as it is.
+const COLORS = ["violet", "mint", "peach", "sky", "butter", "rose"];
+const charts = [];
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const plain = (value) => (typeof value === "number" ? value.toLocaleString(document.documentElement.lang) : String(value));
+const strong = (color) => `var(--${color}-strong)`;
+
+function steps(...items) { return `<div class="steps">${items.join("")}</div>`; }
+function step(color, title, small) { return `<div class="step ${color}"><b>${title}</b><span>${small}</span></div>`; }
+function words(...items) { return `<dl class="words">${items.join("")}</dl>`; }
+function word(name, meaning) { return `<dt>${name}</dt><dd>${meaning}</dd>`; }
+function estimate(text = "≈ estimate") { return `<span class="tag">${text}</span>`; }
+function heading(text) { return `<h3>${text}</h3>`; }
+function note(text) { return `<p class="note">${text}</p>`; }
+
+function tiles(...items) { return `<div class="tiles">${items.join("")}</div>`; }
+// change: against the period before, { text, direction: "up" | "down" | "flat", verdict: "better" | "worse" | "same" }.
+function tile({ label, value, small = "", color, change }) {
+  const style = color ? ` style="background: var(--${color})"` : "";
+  const arrows = { up: "▲", down: "▼", flat: "＝" };
+  const badge = change ? `<div class="change ${change.verdict}">${arrows[change.direction]} ${change.text}</div>` : "";
+  return `<div class="tile"${style}><div class="label">${label}</div><div class="value">${value}</div><div class="small">${small}</div>${badge}</div>`;
+}
+
+function chip(text, color = "violet") { return `<span class="chip ${color}">${text}</span>`; }
+
+// The biggest first. items: [{ title, value, share (0 to 1), small, chips: [chip(...)], color? }]
+function ranked({ items }) {
+  const rows = items.map((item, index) =>
+    `<li><span class="rank">${index + 1}</span><span class="title">${item.title}<span class="chips">${(item.chips ?? []).join("")}</span></span>` +
+    `<span class="value">${item.value}</span><span class="small">${item.small ?? ""}</span>` +
+    `<span class="share"><div style="width:${Math.max(0, Math.min(1, item.share ?? 0)) * 100}%;background:${strong(item.color ?? "violet")}"></div></span></li>`).join("");
+  return `<ol class="ranked">${rows}</ol>`;
+}
+
+// One view at a time. items: [{ label, body }]
+function tabs({ items }) {
+  const buttons = items.map((item, index) => `<button type="button" role="tab" aria-selected="${index === 0}">${item.label}</button>`).join("");
+  const panels = items.map((item, index) => `<div role="tabpanel"${index === 0 ? "" : " hidden"}>${item.body}</div>`).join("");
+  return `<div class="tabs"><div role="tablist">${buttons}</div>${panels}</div>`;
+}
+
+// Detail the reader opens on purpose.
+function more(title, body) { return `<details class="more"><summary>${title}</summary>${body}</details>`; }
+
+// Horizontal bars, one series. rows: [{ label, value, tip?, color? }]
+function bars({ rows, color = "violet", format = plain, table: withTable = true }) {
+  const max = Math.max(...rows.map((row) => row.value), 0) || 1;
+  const html = rows.map((row) => {
+    const fill = strong(row.color ?? color);
+    const tip = esc(row.tip ?? `${row.label}: ${format(row.value)}`);
+    const width = (100 * row.value) / max;
+    return `<div class="bar-row"><div class="bar-label">${row.label}</div><div class="bar-track">` +
+      `<div class="bar" tabindex="0" data-tip="${tip}" style="width:calc(${width}% - 70px);background:${fill}"></div>` +
+      `<span class="bar-value">${format(row.value)}</span></div></div>`;
+  }).join("");
+  const asTable = withTable ? tableView({ columns: [{ key: "label", label: "" }, { key: "value", label: "Value", type: "number", format }], rows }) : "";
+  return `<div class="bars">${html}</div>${asTable}`;
+}
+
+// One whole cut into parts. parts: [{ label, value, color }]
+function split({ parts, format = plain }) {
+  const total = parts.reduce((sum, part) => sum + part.value, 0) || 1;
+  const share = (part) => `${Math.round((100 * part.value) / total)} %`;
+  const cuts = parts.map((part) =>
+    `<div tabindex="0" style="flex:${part.value};background:${strong(part.color)}" data-tip="${esc(`${part.label}: ${format(part.value)} (${share(part)})`)}"></div>`).join("");
+  const legend = parts.map((part) => `<span><i style="background:${strong(part.color)}"></i>${part.label} <b>${share(part)}</b></span>`).join("");
+  return `<div class="split">${cuts}</div><div class="legend">${legend}</div>`;
+}
+
+// Columns over categories, one or more series. series: [{ name, values, color? }]
+// stacked: true puts the series on top of each other (parts of one total).
+// normalize: [{ label, by, byName, format? }, …] adds a switch "Total / label / …" that
+// divides every value by by[index] ("Per shop", by = shops per week). Charts with the
+// same labels switch together.
+function columns({ categories, series, format = plain, height = 240, stacked = false, normalize }) {
+  return chartBox({ kind: "columns", categories, series, format, height, stacked, normalize });
+}
+
+// Lines over an ordered x axis. series: [{ name, values, color? }]
+function lines({ categories, series, format = plain, height = 240, normalize }) {
+  return chartBox({ kind: "lines", categories, series, format, height, normalize });
+}
+
+function chartBox(spec) {
+  const id = charts.push(spec) - 1;
+  spec.series.forEach((item, index) => { item.color ??= COLORS[index % COLORS.length]; });
+  const legend = spec.series.length > 1
+    ? `<div class="legend">${spec.series.map((item) => `<span><i style="background:${strong(item.color)}"></i>${item.name}</span>`).join("")}</div>`
+    : "";
+  const columnsOfTable = [{ key: "category", label: "" }, ...spec.series.map((item, index) => ({ key: `s${index}`, label: item.name, type: "number", format: spec.format }))];
+  const rows = spec.categories.map((category, row) => Object.fromEntries([["category", category], ...spec.series.map((item, index) => [`s${index}`, item.values[row]])]));
+  let scaleSwitch = "";
+  if (spec.normalize) {
+    spec.normalize = [spec.normalize].flat();
+    spec.scale = "total";
+    spec.normalize.forEach((option, optionIndex) => {
+      columnsOfTable.push({ key: `divisor${optionIndex}`, label: option.byName, type: "number" });
+      rows.forEach((row, index) => { row[`divisor${optionIndex}`] = option.by[index]; });
+    });
+    const options = spec.normalize.map((option, index) => `<button type="button" data-scale="${index}" aria-pressed="false">${option.label}</button>`).join("");
+    scaleSwitch = `<div class="scale" role="group" data-normalize="${esc(spec.normalize.map((option) => option.label).join("|"))}">` +
+      `<button type="button" data-scale="total" aria-pressed="true">Total</button>${options}</div>`;
+  }
+  return `${scaleSwitch}${legend}<div class="chart" data-chart="${id}" style="min-height:${spec.height}px"></div>${tableView({ columns: columnsOfTable, rows })}`;
+}
+
+// A sortable table. columns: [{ key, label, type?: "number", format? }]
+// rows: plain objects. sort: { key, direction: "ascending" | "descending" }
+function table({ columns, rows, sort }) {
+  const head = columns.map((column) => {
+    const sorted = sort && sort.key === column.key ? ` aria-sort="${sort.direction}"` : "";
+    const cls = column.type === "number" ? ` class="number"` : "";
+    return `<th${cls}${sorted} data-key="${column.key}" data-type="${column.type ?? "text"}"><button type="button">${column.label}</button></th>`;
+  }).join("");
+  const body = rows.map((row) => `<tr>${columns.map((column) => {
+    const value = row[column.key];
+    const shown = value == null ? "–" : (column.format ?? plain)(value);
+    const cls = column.type === "number" ? ` class="number"` : "";
+    return `<td${cls} data-value="${esc(value ?? "")}">${shown}</td>`;
+  }).join("")}</tr>`).join("");
+  return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function tableView(spec) { return `<details class="as-table"><summary>Show as table</summary>${table(spec)}</details>`; }
+</script>
+
+<script>
+// Content. Replace only this block.
+const report = {
+  language: "en",
+  title: "Example report",
+  pill: "Measured 12 Nov to 3 Dec",
+  titleHtml: "Example: where the <mark>time goes</mark>",
+  subline: "Every number below comes from the API. Hover a bar or a point for its value; click a table heading to sort.",
+  sections: [
+    {
+      pill: "Context",
+      title: "What was measured, and the words used",
+      body: steps(step("violet", "1. Collect", "Read every job of the window."), step("mint", "2. Link", "Give each job its pipeline."), step("peach", "3. Count", "Add up minutes per kind.")) +
+        words(word("Fleet pipeline", "A pipeline that tests many shops at once.")),
+    },
+    {
+      pill: "Headline",
+      title: "Example numbers",
+      lead: "Tiles for the few numbers that carry the story.",
+      body: tiles(tile({ label: "Rebases", value: "43 %", small: "of MR pipelines", color: "violet" }), tile({ label: "Master repeats", value: "73 %", small: "of master minutes" })) +
+        split({ parts: [{ label: "Rebases", value: 34, color: "violet" }, { label: "Master repeats", value: 15, color: "peach" }, { label: "Rest", value: 51, color: "sky" }] }) +
+        columns({ categories: ["W46", "W47", "W48"], series: [{ name: "Median shops", values: [42, 50, 59] }] }) +
+        lines({ categories: ["1", "2", "3"], series: [{ name: "Alone", values: [5, 6, 5] }, { name: "Overlap", values: [8, 11, 14] }] }) +
+        bars({ rows: [{ label: "lmvg", value: 420 }, { label: "smb", value: 300 }] }) +
+        table({ columns: [{ key: "shop", label: "Shop" }, { key: "minutes", label: "Minutes", type: "number" }], rows: [{ shop: "lmvg", minutes: 12 }, { shop: "smb", minutes: 30 }], sort: { key: "minutes", direction: "descending" } }) +
+        note("Example values " + estimate("example")),
+    },
+  ],
+};
+</script>
+
+<script>
+// Renderer. Keep this block as it is.
+document.documentElement.lang = report.language;
+document.title = report.title;
+const pageElement = document.getElementById("page");
+pageElement.innerHTML =
+  `<header class="hero"><span class="pill">${report.pill}</span><h1>${report.titleHtml}</h1><p class="subline">${report.subline}</p></header>` +
+  report.sections.map((section) =>
+    `<section class="card"><span class="pill">${section.pill}</span><h2>${section.title}</h2>${section.lead ? `<p class="lead">${section.lead}</p>` : ""}${section.body}</section>`).join("");
+
+// Tabs: a click shows its panel and hides the others.
+pageElement.addEventListener("click", (event) => {
+  const tab = event.target.closest('[role="tab"]');
+  if (!tab) return;
+  const list = [...tab.parentElement.children];
+  const panels = [...tab.closest(".tabs").querySelectorAll(':scope > [role="tabpanel"]')];
+  list.forEach((other, index) => {
+    other.setAttribute("aria-selected", String(other === tab));
+    panels[index].hidden = other !== tab;
+  });
+});
+
+// Sorting: a click on a heading sorts by it, a second click turns the order.
+pageElement.addEventListener("click", (event) => {
+  const heading = event.target.closest("th[data-key]");
+  if (!heading) return;
+  const direction = heading.getAttribute("aria-sort") === "descending" ? "ascending" : "descending";
+  sortTable({ heading, direction });
+});
+
+function sortTable({ heading, direction }) {
+  const row = heading.parentElement;
+  const index = [...row.children].indexOf(heading);
+  const isNumber = heading.dataset.type === "number";
+  const body = heading.closest("table").tBodies[0];
+  const rows = [...body.rows];
+  const read = (tr) => tr.cells[index].dataset.value;
+  rows.sort((a, b) => {
+    const left = read(a);
+    const right = read(b);
+    const order = isNumber ? (Number(left) || 0) - (Number(right) || 0) : left.localeCompare(right, report.language, { numeric: true });
+    return direction === "ascending" ? order : -order;
+  });
+  for (const other of row.children) other.removeAttribute("aria-sort");
+  heading.setAttribute("aria-sort", direction);
+  body.append(...rows);
+}
+
+for (const heading of document.querySelectorAll("th[aria-sort]")) {
+  sortTable({ heading, direction: heading.getAttribute("aria-sort") });
+}
+
+// Tooltip for every element with data-tip, by mouse and by keyboard focus.
+const tip = document.getElementById("tip");
+function showTip({ text, x, y }) {
+  tip.innerHTML = text;
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  tip.style.left = `${Math.max(8, Math.min(x + 12, innerWidth - box.width - 8))}px`;
+  tip.style.top = `${Math.max(8, y - box.height - 12)}px`;
+}
+function hideTip() { tip.hidden = true; }
+pageElement.addEventListener("pointermove", (event) => {
+  const target = event.target.closest("[data-tip]");
+  if (target) showTip({ text: target.dataset.tip, x: event.clientX, y: event.clientY });
+  else if (!event.target.closest(".chart")) hideTip();
+});
+pageElement.addEventListener("pointerleave", hideTip);
+pageElement.addEventListener("focusin", (event) => {
+  const target = event.target.closest("[data-tip]");
+  if (!target) return;
+  const box = target.getBoundingClientRect();
+  showTip({ text: target.dataset.tip, x: box.left + box.width / 2, y: box.top });
+});
+pageElement.addEventListener("focusout", hideTip);
+
+// SVG charts, drawn at their box's width and again when it changes.
+const SVG = "http://www.w3.org/2000/svg";
+
+// A round top for the axis and a round step between its 3 to 6 ticks.
+function niceScale(value) {
+  if (value <= 0) return { max: 1, step: 1 };
+  const power = 10 ** Math.floor(Math.log10(value / 5));
+  const step = [1, 2, 5, 10].find((candidate) => candidate * power >= value / 5) * power;
+  return { max: Math.ceil(value / step) * step, step };
+}
+
+function axis({ svg, pad, width, height, max, step, format }) {
+  for (let value = 0; value <= max + step / 2; value += step) {
+    const y = height - pad.bottom - ((height - pad.top - pad.bottom) * value) / max;
+    svg.insertAdjacentHTML("beforeend", `<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y}" y2="${y}"/>` +
+      `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end">${esc(format(value))}</text>`);
+  }
+}
+
+function xLabels({ svg, pad, categories, xOf, height }) {
+  // Skip labels where they would collide, longest label decides.
+  const room = (pad.width - pad.left - pad.right) / categories.length;
+  const needed = Math.max(...categories.map((category) => String(category).length)) * 6.5 + 10;
+  const every = Math.max(1, Math.ceil(needed / room));
+  categories.forEach((category, index) => {
+    if (index % every !== 0) return;
+    svg.insertAdjacentHTML("beforeend", `<text x="${xOf(index)}" y="${height - 8}" text-anchor="middle">${esc(category)}</text>`);
+  });
+}
+
+function columnPath({ x, top, barWidth, barHeight, rounded }) {
+  const radius = rounded ? Math.min(4, barHeight) : 0;
+  return `M${x},${top + barHeight}V${top + radius}q0,-${radius} ${radius},-${radius}h${barWidth - 2 * radius}q${radius},0 ${radius},${radius}V${top + barHeight}Z`;
+}
+
+function drawStacked({ svg, pad, spec, width, height, max }) {
+  const band = (width - pad.left - pad.right) / spec.categories.length;
+  const barWidth = Math.min(32, band * 0.6);
+  const scale = (height - pad.top - pad.bottom) / max;
+  const xOf = (index) => pad.left + band * index + band / 2;
+  spec.categories.forEach((category, index) => {
+    let base = height - pad.bottom;
+    const total = spec.series.reduce((sum, item) => sum + (item.values[index] ?? 0), 0);
+    const last = spec.series.findLastIndex((item) => (item.values[index] ?? 0) > 0);
+    spec.series.forEach((item, seriesIndex) => {
+      const value = item.values[index] ?? 0;
+      if (value <= 0) return;
+      const barHeight = Math.max(1, value * scale - 2);
+      const top = base - barHeight;
+      const text = esc(`${category} · ${item.name}: ${spec.format(value)} of ${spec.format(total)}`);
+      const path = columnPath({ x: xOf(index) - barWidth / 2, top, barWidth, barHeight, rounded: seriesIndex === last });
+      svg.insertAdjacentHTML("beforeend", `<path d="${path}" fill="${strong(item.color)}" data-tip="${text}" tabindex="0"/>`);
+      base = top - 2;
+    });
+  });
+  xLabels({ svg, pad, categories: spec.categories, xOf, height });
+}
+
+function drawColumns({ svg, pad, spec, width, height, max }) {
+  const band = (width - pad.left - pad.right) / spec.categories.length;
+  const count = spec.series.length;
+  const barWidth = Math.min(24, (band * 0.7) / count);
+  const yOf = (value) => height - pad.bottom - ((height - pad.top - pad.bottom) * value) / max;
+  const xOf = (index) => pad.left + band * index + band / 2;
+  spec.categories.forEach((category, index) => {
+    spec.series.forEach((item, seriesIndex) => {
+      const value = item.values[index] ?? 0;
+      const x = xOf(index) - (count * barWidth + (count - 1) * 2) / 2 + seriesIndex * (barWidth + 2);
+      const top = yOf(value);
+      const barHeight = Math.max(1, height - pad.bottom - top);
+      const radius = Math.min(4, barHeight);
+      const path = `M${x},${top + barHeight}V${top + radius}q0,-${radius} ${radius},-${radius}h${barWidth - 2 * radius}q${radius},0 ${radius},${radius}V${top + barHeight}Z`;
+      const text = esc(`${category} · ${item.name}: ${spec.format(value)}`);
+      svg.insertAdjacentHTML("beforeend", `<path d="${path}" fill="${strong(item.color)}" data-tip="${text}" tabindex="0"/>`);
+    });
+  });
+  xLabels({ svg, pad, categories: spec.categories, xOf, height });
+}
+
+function drawLines({ svg, pad, spec, width, height, max }) {
+  const steps = Math.max(1, spec.categories.length - 1);
+  const xOf = (index) => pad.left + ((width - pad.left - pad.right) * index) / steps;
+  const yOf = (value) => height - pad.bottom - ((height - pad.top - pad.bottom) * value) / max;
+  for (const item of spec.series) {
+    const points = item.values.map((value, index) => (value == null ? null : `${xOf(index)},${yOf(value)}`)).filter(Boolean);
+    svg.insertAdjacentHTML("beforeend", `<polyline points="${points.join(" ")}" fill="none" stroke="${strong(item.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+    const last = item.values.length - 1;
+    svg.insertAdjacentHTML("beforeend", `<circle cx="${xOf(last)}" cy="${yOf(item.values[last])}" r="4" fill="${strong(item.color)}" stroke="white" stroke-width="2"/>` +
+      `<text class="end-label" x="${xOf(last) + 8}" y="${yOf(item.values[last]) + 4}">${esc(spec.format(item.values[last]))}</text>`);
+  }
+  xLabels({ svg, pad, categories: spec.categories, xOf, height });
+  crosshair({ svg, pad, spec, width, height, xOf, steps });
+}
+
+function crosshair({ svg, pad, spec, width, height, xOf, steps }) {
+  const guide = document.createElementNS(SVG, "line");
+  guide.setAttribute("class", "grid");
+  guide.setAttribute("y1", pad.top);
+  guide.setAttribute("y2", height - pad.bottom);
+  guide.style.display = "none";
+  const area = document.createElementNS(SVG, "rect");
+  area.setAttribute("x", pad.left);
+  area.setAttribute("y", pad.top);
+  area.setAttribute("width", width - pad.left - pad.right);
+  area.setAttribute("height", height - pad.top - pad.bottom);
+  area.setAttribute("fill", "transparent");
+  svg.append(guide, area);
+  area.addEventListener("pointermove", (event) => {
+    const box = svg.getBoundingClientRect();
+    const index = Math.round(((event.clientX - box.left - pad.left) / (width - pad.left - pad.right)) * steps);
+    const clamped = Math.max(0, Math.min(spec.categories.length - 1, index));
+    guide.setAttribute("x1", xOf(clamped));
+    guide.setAttribute("x2", xOf(clamped));
+    guide.style.display = "";
+    const linesOfTip = spec.series.map((item) => `<span style="color:var(--${item.color})">■</span> ${esc(item.name)}: ${esc(spec.format(item.values[clamped] ?? "–"))}`);
+    showTip({ text: `<b>${esc(spec.categories[clamped])}</b><br>${linesOfTip.join("<br>")}`, x: event.clientX, y: event.clientY });
+  });
+  area.addEventListener("pointerleave", () => { guide.style.display = "none"; hideTip(); });
+}
+
+// The spec as shown: values divided by the normalize divisors when that switch is on.
+function shownSpec(spec) {
+  if (!spec.normalize || spec.scale === "total") return spec;
+  const option = spec.normalize[Number(spec.scale)];
+  const by = option.by;
+  const series = spec.series.map((item) => ({
+    ...item,
+    values: item.values.map((value, index) => (value == null || !by[index] ? null : value / by[index])),
+  }));
+  return { ...spec, series, format: option.format ?? spec.format };
+}
+
+function drawChart(box) {
+  const spec = shownSpec(charts[Number(box.dataset.chart)]);
+  const width = box.clientWidth;
+  const height = spec.height;
+  if (width === 0) return;
+  const totals = spec.categories.map((_, index) => spec.series.reduce((sum, item) => sum + (item.values[index] ?? 0), 0));
+  const highest = spec.stacked ? Math.max(...totals) : Math.max(...spec.series.flatMap((item) => item.values.filter((value) => value != null)));
+  const { max, step } = niceScale(highest);
+  // Room on the left for the longest tick label, on the right for line end labels.
+  const tickLabels = [spec.format(0), spec.format(max)];
+  const left = Math.max(...tickLabels.map((label) => String(label).length)) * 6.8 + 14;
+  const pad = { top: 16, bottom: 28, left, right: spec.kind === "lines" ? 72 : 8, width };
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("width", width);
+  svg.setAttribute("height", height);
+  axis({ svg, pad, width, height, max, step, format: spec.format });
+  if (spec.kind === "columns" && spec.stacked) drawStacked({ svg, pad, spec, width, height, max });
+  else if (spec.kind === "columns") drawColumns({ svg, pad, spec, width, height, max });
+  else drawLines({ svg, pad, spec, width, height, max });
+  box.replaceChildren(svg);
+}
+
+// Total or normalized: every chart with the same switch label follows the click.
+pageElement.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-scale]");
+  if (!button) return;
+  const label = button.parentElement.dataset.normalize;
+  const scale = button.dataset.scale;
+  for (const group of document.querySelectorAll(".scale")) {
+    if (group.dataset.normalize !== label) continue;
+    for (const option of group.children) option.setAttribute("aria-pressed", String(option.dataset.scale === scale));
+  }
+  for (const box of document.querySelectorAll(".chart")) {
+    const spec = charts[Number(box.dataset.chart)];
+    if (spec.normalize?.map((option) => option.label).join("|") !== label) continue;
+    spec.scale = scale;
+    drawChart(box);
+  }
+});
+
+const resize = new ResizeObserver((entries) => entries.forEach((entry) => drawChart(entry.target)));
+document.querySelectorAll(".chart").forEach((box) => resize.observe(box));
+</script>
+</body>
+</html>

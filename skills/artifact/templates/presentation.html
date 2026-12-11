@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en" class="js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck starter · replace this title</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  /* ---------- design tokens: warm paper stage ---------- */
+  :root {
+    color-scheme: light;
+    --bg: #f7f5f0;
+    --panel: #ffffff;
+    --panel-2: #f1efe9;
+    --ink: #1c1b29;
+    --ink-2: #5f5d72;
+    --ink-3: #a19fb2;
+    --hair: rgba(28,27,41,.09);
+    --axis: #c8c6d3;
+    --track: #e8e6ee;
+    --shadow: 0 14px 44px rgba(28,27,41,.08);
+
+    /* entities: one colour each, the same on every slide */
+    --blue: #257de0;  --blue-soft: #e3eefb;
+    --aqua: #00a888;  --aqua-soft: #dcf3ed;
+    --red: #ec4647;   --red-soft: #f6c4c4;
+
+    /* zones (bad / careful / fine): soft fills only, never loud */
+    --zone-red: #ec4647;    --zone-red-soft: #fde4e4;
+    --zone-yellow: #e8a317; --zone-yellow-soft: #fdf1d4;
+    --zone-green: #00a888;  --zone-green-soft: #d8f3ec;
+
+    --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+    --sans: "Inter Tight", Inter, system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --ease: cubic-bezier(.2,.75,.15,1);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-snap-type: y mandatory; scroll-behavior: smooth; background: var(--bg); }
+  body { margin: 0; color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+
+  /* ---------- slide frame ---------- */
+  .slide { position: relative; height: 100vh; min-height: 600px; scroll-snap-align: start; padding: 7vh 6vw 10vh; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* ---------- fixed backdrop: hairline grid + three blurred colour fields; colours change per slide ---------- */
+  .backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: var(--bg); }
+  .backdrop .grid { position: absolute; inset: 0; opacity: .5;
+    background-image: linear-gradient(var(--hair) 1px, transparent 1px), linear-gradient(90deg, var(--hair) 1px, transparent 1px);
+    background-size: 64px 64px; mask-image: radial-gradient(ellipse at 50% 45%, #000 0%, transparent 78%); }
+  .field { position: absolute; left: 0; top: 0; width: 58vmax; height: 58vmax; margin: -29vmax 0 0 -29vmax; }
+  .field i { position: absolute; inset: 0; border-radius: 50%; filter: blur(140px); transition: background-color 1.6s ease, opacity 1.6s ease; }
+
+  /* ---------- type ---------- */
+  .kicker { font-family: var(--mono); font-size: 13px; letter-spacing: .18em; text-transform: uppercase; color: var(--ink-2); display: flex; gap: 14px; align-items: center; }
+  .kicker b { color: var(--ink); font-weight: 600; }
+  .kicker::after { content: ""; flex: 0 0 56px; height: 1px; background: var(--ink-3); }
+  h1, h2 { font-family: var(--serif); font-weight: 400; letter-spacing: -.01em; line-height: 1; margin: 2.2vh 0 0; }
+  h1 { font-size: clamp(52px, 8vw, 132px); }
+  h2 { font-size: clamp(40px, 5.4vw, 88px); }
+  h1 em, h2 em { font-style: italic; }
+  .sub { color: var(--ink-2); font-size: clamp(16px, 1.5vw, 22px); margin: 1.6vh 0 0; max-width: 64ch; line-height: 1.35; }
+  .note { font-family: var(--mono); font-size: 12px; letter-spacing: .06em; color: var(--ink-3); text-transform: uppercase; }
+  .big { font-family: var(--sans); font-weight: 800; letter-spacing: -.04em; line-height: .9; }
+  .stage { flex: 1; min-height: 0; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; margin-top: 3vh; }
+  .card-box { background: var(--panel); border: 1px solid var(--hair); border-radius: 28px; box-shadow: var(--shadow); }
+  .tag { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
+  svg text { font-family: var(--sans); }
+
+  /* ---------- motion: every .a builds up in order when its slide enters ---------- */
+  .js .a { opacity: 0; }
+  .on .a { animation: var(--k, rise) var(--t, .8s) var(--ease) var(--d, 0s) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pop { 0% { opacity: 0; transform: scale(.4); } 70% { opacity: 1; transform: scale(1.08); } 100% { opacity: 1; transform: scale(1); } }
+  @keyframes draw { from { opacity: 1; stroke-dashoffset: 1; } to { opacity: 1; stroke-dashoffset: 0; } }
+  svg .a { transform-box: fill-box; transform-origin: 50% 50%; }
+  .draw { stroke-dasharray: 1; stroke-dashoffset: 1; --k: draw; }
+
+  /* ---------- chrome: bottom HUD with progress line, one tooltip for every [data-tip] ---------- */
+  .hud { position: fixed; left: 0; right: 0; bottom: 0; height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 6vw; font-family: var(--mono); font-size: 12px; color: var(--ink-3); letter-spacing: .12em; }
+  .hud .bar { position: absolute; left: 0; top: 0; height: 2px; background: var(--blue); width: 0; transition: width .6s var(--ease); }
+  .tip { position: fixed; z-index: 20; pointer-events: none; background: var(--ink); color: #fff; border-radius: 10px; padding: 8px 11px; font-size: 13px; line-height: 1.45; box-shadow: 0 10px 30px rgba(0,0,0,.18); opacity: 0; transition: opacity .15s; max-width: 300px; }
+  .tip.show { opacity: 1; }
+
+  /* ---------- example 2: big numbers ---------- */
+  .stats { width: min(1100px, 100%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 3vw; }
+  .stat .big { font-size: clamp(64px, 8vw, 128px); }
+  .stat p { margin: 1.4vh 0 0; color: var(--ink-2); font-size: 16px; }
+
+  /* ---------- example 3: a curve the mouse walks, a panel that follows ---------- */
+  .follow { width: min(1200px, 100%); display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 2.4vw; align-items: center; }
+  .follow svg { width: 100%; }
+  .panel { padding: 26px; display: grid; gap: 14px; }
+  .panel .state { justify-self: start; font-weight: 800; font-size: 14px; padding: 5px 12px; border-radius: 99px; transition: background .3s, box-shadow .3s; }
+  .panel[data-zone="red"] .state { background: var(--zone-red-soft); box-shadow: inset 0 0 0 1.5px var(--zone-red); }
+  .panel[data-zone="yellow"] .state { background: var(--zone-yellow-soft); box-shadow: inset 0 0 0 1.5px var(--zone-yellow); }
+  .panel[data-zone="green"] .state { background: var(--zone-green-soft); box-shadow: inset 0 0 0 1.5px var(--zone-green); }
+  .panel .big { font-size: 64px; }
+
+  /* ---------- example 4: one hill, terraced trail ---------- */
+  .hill { width: min(1200px, 100%); }
+  .hl-loop { display: flex; gap: 8px; align-items: center; justify-content: center; font-family: var(--mono); font-size: 13px; color: var(--ink-3); margin-top: 1.6vh; }
+  .hl-step { padding: 6px 12px; border-radius: 99px; border: 1px solid var(--hair); background: var(--panel); color: var(--ink-2); animation: hlPulse 4s calc(var(--i) * 1s) infinite; }
+  @keyframes hlPulse { 0%, 22% { background: var(--ink); color: #fff; } 26%, 100% { background: var(--panel); color: var(--ink-2); } }
+
+  /* ---------- example 5: a card that plays once on hover, rests on its last frame ---------- */
+  .cards { width: min(1100px, 100%); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2vw; align-items: start; }
+  .cards .card-box { padding: 26px; display: grid; gap: 12px; }
+  .cards b.t { font-size: 22px; letter-spacing: -.02em; }
+  .ac-line { min-height: 80px; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 6px; padding: 12px; border: 1.5px solid var(--axis); border-radius: 12px; }
+  .ac-chip { font: 700 12px var(--mono); padding: 5px 9px; border-radius: 8px; background: color-mix(in srgb, var(--chip) 15%, transparent); color: var(--chip); animation: acIn .25s ease-out; }
+  .ac-ghost { font: 700 12px var(--mono); padding: 5px 9px; border-radius: 8px; color: var(--ink-3); border: 1.5px dashed var(--axis); }
+  .ac-ghost:empty { display: none; }
+  .ac-caret { width: 2px; height: 22px; background: var(--ink); animation: acBlink 1s steps(1) infinite; }
+  @keyframes acIn { from { transform: translateY(6px); opacity: 0; } }
+  @keyframes acBlink { 50% { opacity: 0; } }
+
+  /* ---------- phone, reduced motion, print, screenshot mode ---------- */
+  @media (max-width: 760px) {
+    html { scroll-snap-type: none; }
+    .slide { height: auto; min-height: 100vh; padding: 56px 22px 80px; }
+    .stats, .follow, .cards { grid-template-columns: minmax(0, 1fr); }
+    .hud { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { .js .a { opacity: 1; animation: none !important; transform: none; stroke-dashoffset: 0; } }
+  @media print {
+    html { scroll-snap-type: none; }
+    .slide { height: auto; min-height: 0; page-break-after: always; }
+    .js .a { opacity: 1; animation: none !important; stroke-dashoffset: 0; }
+    .hud { display: none; }
+  }
+  [data-shot] .field i { transition: none; }
+  [data-shot] .slide { display: none; }
+  [data-shot] .slide.shot { display: flex; }
+  [data-shot] .a { opacity: 1 !important; animation: none !important; stroke-dashoffset: 0; }
+</style>
+</head>
+<body>
+<div class="backdrop" aria-hidden="true"><div class="grid"></div><div class="field"><i></i></div><div class="field"><i></i></div><div class="field"><i></i></div></div>
+<div class="tip" id="tip"></div>
+
+<!-- 1 title -->
+<section class="slide" style="justify-content:center">
+  <div class="kicker a"><b>Topic</b> Team update</div>
+  <h1 class="a" style="--d:.15s;max-width:12ch">The point of the talk, in <em>one line.</em></h1>
+  <p class="sub a" style="--d:.3s">One short sub-line: who, what, when.</p>
+</section>
+
+<!-- 2 big numbers: they count up when the slide enters -->
+<section class="slide">
+  <div class="kicker a"><b>02</b> Where we stand</div>
+  <h2 class="a" style="--d:.1s">A full sentence that <em>states the point.</em></h2>
+  <div class="stage">
+    <div class="stats">
+      <div class="stat a" style="--d:.4s"><div class="big"><span data-count="79" data-suffix=" %">79 %</span></div><p>what the first number means</p></div>
+      <div class="stat a" style="--d:.6s"><div class="big"><span data-count="0.87" data-dec="2">0.87</span></div><p>what the second number means</p></div>
+      <div class="stat a" style="--d:.8s"><div class="big"><span data-count="65">65</span></div><p>what the third number means</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 a curve the mouse walks; zones coloured softly; the panel follows; leaving goes back to the default point -->
+<section class="slide">
+  <div class="kicker a"><b>03</b> Pick a point</div>
+  <h2 class="a" style="--d:.1s">Move along the curve, <em>see what it means.</em></h2>
+  <div class="stage">
+    <div class="follow">
+      <svg id="followsvg" viewBox="0 0 760 420" role="img" aria-label="Example curve with three zones."></svg>
+      <div class="panel card-box a" id="followpanel" data-zone="yellow" style="--d:.8s">
+        <span class="state" id="followstate"></span>
+        <div class="big" id="followbig"></div>
+        <div class="note" style="text-transform:none;letter-spacing:0">move the mouse along the curve · example values</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 one hill: camps are kept steps; the trail never goes down; dead ends fade -->
+<section class="slide">
+  <div class="kicker a"><b>04</b> Breakthroughs</div>
+  <h2 class="a" style="--d:.1s">How it <em>climbed.</em></h2>
+  <div class="stage">
+    <div class="hill">
+      <svg id="hillsvg" viewBox="0 0 1200 480" role="img" aria-label="Example climb in four camps.">
+        <defs><linearGradient id="hillfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#cfe0f6"/><stop offset="1" stop-color="#f3f1ec"/></linearGradient></defs>
+      </svg>
+      <div class="hl-loop a" id="hillloop" style="--d:3.4s"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 5 cards whose example plays once on hover -->
+<section class="slide">
+  <div class="kicker a"><b>05</b> Next</div>
+  <h2 class="a" style="--d:.1s">Two things <em>to build next.</em></h2>
+  <div class="stage">
+    <div class="cards">
+      <div class="card-box a" style="--d:.4s">
+        <span class="tag">01 · example</span>
+        <b class="t">Autocomplete over events</b>
+        <div class="ac-line" id="acline"><span class="ac-type"><span class="ac-caret"></span><span class="ac-ghost" id="acghost"></span></span></div>
+        <p class="sub" style="font-size:14px;margin:0">Hover to play. It plays once, then rests on its last frame.</p>
+      </div>
+      <div class="card-box a" style="--d:.6s">
+        <span class="tag">02 · example</span>
+        <b class="t">Hover any mark</b>
+        <svg viewBox="0 0 300 120" role="img" aria-label="Example bars with tooltips.">
+          <rect x="10" y="60" width="50" height="50" rx="4" fill="var(--blue)" data-tip="January · 120 orders"/>
+          <rect x="80" y="30" width="50" height="80" rx="4" fill="var(--blue)" data-tip="February · 190 orders"/>
+          <rect x="150" y="10" width="50" height="100" rx="4" fill="var(--red)" data-tip="March · 240 orders · the wave"/>
+          <rect x="220" y="70" width="50" height="40" rx="4" fill="var(--blue)" data-tip="April · 95 orders"/>
+        </svg>
+        <p class="sub" style="font-size:14px;margin:0">Every mark with <code>data-tip</code> shows its details.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="hud"><div class="bar" id="bar"></div><span>TOPIC · TEAM UPDATE</span><span id="count">01 / 05</span></div>
+
+<script>
+(() => {
+  const svgNS = "http://www.w3.org/2000/svg";
+  function el({ tag, attrs = {}, parent, html = false }) {
+    const node = html ? document.createElement(tag) : document.createElementNS(svgNS, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function text({ parent, content, attrs }) {
+    const node = el({ tag: "text", parent, attrs });
+    node.textContent = content;
+    return node;
+  }
+  const pct = value => `${Math.round(value * 100)} %`;
+
+  /* ---- example 3: zones along a curve; the mouse picks a point ---- */
+  const CURVE = { x: [.05, .2, .35, .5, .65, .8, .9, .98], y: [.94, .92, .89, .86, .82, .77, .66, .46] };
+  const ZONES = [
+    { key: "red", from: 0, to: .21, colour: "#ec4647", soft: "#fde4e4", label: "block" },
+    { key: "yellow", from: .21, to: .9, colour: "#e8a317", soft: "#fdf1d4", label: "check" },
+    { key: "green", from: .9, to: 1, colour: "#00a888", soft: "#d8f3ec", label: "let through" },
+  ];
+  const FOLLOW_DEFAULT = .58;
+  function valueAt(x) {
+    const index = Math.max(1, CURVE.x.findIndex(point => point >= x));
+    const share = (x - CURVE.x[index - 1]) / (CURVE.x[index] - CURVE.x[index - 1]);
+    return CURVE.y[index - 1] + share * (CURVE.y[index] - CURVE.y[index - 1]);
+  }
+  function buildFollow() {
+    const svg = document.getElementById("followsvg");
+    const panel = document.getElementById("followpanel");
+    const left = 40, right = 740, top = 40, bottom = 380;
+    const xOf = x => left + x * (right - left);
+    const yOf = y => bottom - y * (bottom - top);
+    const points = CURVE.x.map((x, index) => `${xOf(x).toFixed(1)},${yOf(CURVE.y[index]).toFixed(1)}`);
+    const area = `M${xOf(CURVE.x[0])},${bottom} L${points.join(" L")} L${xOf(CURVE.x[CURVE.x.length - 1])},${bottom} Z`;
+    const defs = el({ tag: "defs", parent: svg });
+
+    /* soft fills: .1 at rest, .26 for the zone under the mouse */
+    const areas = ZONES.map(zone => {
+      const clip = el({ tag: "clipPath", parent: defs, attrs: { id: `follow-${zone.key}` } });
+      el({ tag: "rect", parent: clip, attrs: { x: xOf(zone.from), y: top, width: xOf(zone.to) - xOf(zone.from), height: bottom - top } });
+      text({ parent: svg, content: zone.label, attrs: { x: (xOf(zone.from) + xOf(zone.to)) / 2, y: bottom + 22, "text-anchor": "middle", fill: zone.colour, "font-size": 13, "font-weight": 700 } });
+      return el({ tag: "path", parent: svg, attrs: { d: area, fill: zone.colour, "fill-opacity": .1, "clip-path": `url(#follow-${zone.key})` } });
+    });
+    el({ tag: "path", parent: svg, attrs: { d: `M${points.join(" L")}`, fill: "none", stroke: "var(--blue)", "stroke-width": 3, "stroke-linejoin": "round", pathLength: 1, class: "a draw", style: "--t:1.2s;--d:.4s" } });
+    ZONES.slice(1).forEach(zone => el({ tag: "line", parent: svg, attrs: { x1: xOf(zone.from), x2: xOf(zone.from), y1: top, y2: bottom, stroke: zone.colour, "stroke-width": 2, "stroke-dasharray": "6 5" } }));
+    const marker = el({ tag: "circle", parent: svg, attrs: { r: 9, stroke: "var(--panel)", "stroke-width": 4 } });
+
+    function showAt(x) {
+      const zone = ZONES.find(candidate => x < candidate.to) || ZONES[ZONES.length - 1];
+      const y = valueAt(x);
+      marker.setAttribute("cx", xOf(x));
+      marker.setAttribute("cy", yOf(y));
+      marker.setAttribute("fill", zone.colour);
+      areas.forEach((path, index) => path.setAttribute("fill-opacity", ZONES[index] === zone ? .26 : .1));
+      panel.dataset.zone = zone.key;
+      document.getElementById("followstate").textContent = zone.label;
+      document.getElementById("followbig").textContent = pct(y);
+    }
+    const hit = el({ tag: "rect", parent: svg, attrs: { x: left, y: top, width: right - left, height: bottom - top, fill: "transparent", style: "cursor:ew-resize" } });
+    hit.addEventListener("mousemove", event => {
+      const box = svg.getBoundingClientRect();
+      const x = ((event.clientX - box.left) * (760 / box.width) - left) / (right - left);
+      showAt(Math.min(CURVE.x[CURVE.x.length - 1], Math.max(CURVE.x[0], x)));
+    });
+    hit.addEventListener("mouseleave", () => showAt(FOLLOW_DEFAULT));
+    showAt(FOLLOW_DEFAULT);
+  }
+
+  /* ---- example 4: one hill; camps step up unevenly; the trail climbs in terraces and never goes down ---- */
+  const HILL_CAMPS = [
+    { x: 150, value: .27, label: "start", lift: 0 },
+    { x: 420, value: .46, label: "+ first idea", lift: .38 },
+    { x: 700, value: .69, label: "+ second idea", lift: .72 },
+    { x: 960, value: .79, label: "+ third idea", lift: 1 },
+  ];
+  const HILL_DEAD_ENDS = [{ camp: 1, label: "an idea that did not help", dx: -50, dy: 110 }, { camp: 2, label: "another one", dx: -50, dy: 120 }];
+  const HILL_LOOP = ["idea", "test on unseen data", "keep if it wins", "next"];
+  const HILL_BASE = 400, HILL_TOP = 100;
+  function trailLeg({ from, to }) {
+    const width = to.x - from.x;
+    return `C${from.x + width * .6} ${from.y} ${to.x - width * .6} ${to.y} ${to.x} ${to.y}`;
+  }
+  function buildHill() {
+    const svg = document.getElementById("hillsvg");
+    const camps = HILL_CAMPS.map(camp => ({ ...camp, y: HILL_BASE - camp.lift * (HILL_BASE - HILL_TOP) }));
+    const legs = camps.slice(1).map((camp, index) => ({ from: camps[index], to: camp }));
+    const summit = camps[camps.length - 1];
+    el({ tag: "path", parent: svg, attrs: { d: "M0 470 L0 300 L200 250 L420 290 L640 210 L860 260 L1200 200 L1200 470 Z", fill: "var(--blue)", "fill-opacity": .06 } });
+    const ridge = legs.map(leg => trailLeg({ from: { x: leg.from.x, y: leg.from.y + 6 }, to: { x: leg.to.x, y: leg.to.y + 6 } })).join(" ");
+    el({ tag: "path", parent: svg, attrs: { d: `M40 470 L80 ${HILL_BASE + 20} L${camps[0].x} ${camps[0].y + 6} ${ridge} L${summit.x + 60} ${summit.y + 40} L${summit.x + 130} ${HILL_BASE} L1180 470 Z`, fill: "url(#hillfill)", stroke: "var(--blue)", "stroke-opacity": .35, class: "a", style: "--k:fade;--d:.3s" } });
+    HILL_DEAD_ENDS.forEach((end, index) => {
+      const camp = camps[end.camp];
+      const x = camp.x + end.dx, y = camp.y + end.dy;
+      const style = `--k:fade;--d:${2.6 + index * .15}s`;
+      el({ tag: "path", parent: svg, attrs: { d: `M${camp.x} ${camp.y} Q${(camp.x + x) / 2} ${camp.y + 6} ${x} ${y}`, fill: "none", stroke: "var(--ink-3)", "stroke-width": 2, "stroke-dasharray": "3 5", class: "a", style } });
+      el({ tag: "path", parent: svg, attrs: { d: `M${x} ${y} v-16 l10 4 l-10 4`, fill: "var(--ink-3)", stroke: "var(--ink-3)", class: "a", style } });
+      text({ parent: svg, content: end.label, attrs: { x: x + 4, y: y + 15, "text-anchor": "middle", fill: "var(--ink-3)", "font-size": 11, "font-family": "JetBrains Mono, monospace", class: "a", style } });
+    });
+    el({ tag: "path", parent: svg, attrs: { d: `M${camps[0].x} ${camps[0].y} ${legs.map(trailLeg).join(" ")}`, fill: "none", stroke: "var(--ink)", "stroke-width": 3, "stroke-dasharray": "2 7", "stroke-linecap": "round", class: "a", style: "--k:fade;--d:.6s" } });
+    camps.forEach((camp, index) => {
+      const isSummit = index === camps.length - 1;
+      const group = el({ tag: "g", parent: svg, attrs: { class: "a", style: `--k:pop;--d:${.8 + index * .5}s;cursor:help`, "data-tip": `${camp.label} · ${pct(camp.value)}` } });
+      el({ tag: "line", parent: group, attrs: { x1: camp.x, x2: camp.x, y1: camp.y, y2: camp.y - 34, stroke: "var(--ink)", "stroke-width": 2 } });
+      el({ tag: "path", parent: group, attrs: { d: `M${camp.x} ${camp.y - 34} l18 6 l-18 6 z`, fill: isSummit ? "var(--red)" : "var(--blue)" } });
+      el({ tag: "circle", parent: group, attrs: { cx: camp.x, cy: camp.y, r: 5, fill: "var(--ink)" } });
+      text({ parent: group, content: pct(camp.value), attrs: { x: camp.x - 8, y: camp.y - 44, "text-anchor": "middle", fill: "var(--ink)", "font-size": isSummit ? 44 : 30, "font-weight": 800 } });
+      text({ parent: group, content: camp.label, attrs: { x: camp.x + 14, y: camp.y + 26, fill: "var(--ink)", "font-size": 13, "font-weight": 700 } });
+    });
+    document.getElementById("hillloop").innerHTML = HILL_LOOP.map((word, index) => `<span class="hl-step" style="--i:${index}">${word}</span>`).join("<span>→</span>") + "<span>↺</span>";
+  }
+
+  /* ---- example 5: plays once per hover, rests on the finished frame when the mouse leaves ---- */
+  const AC_STEPS = [{ event: "open", colour: "#8c8aa0" }, { event: "pay", colour: "#257de0" }, { event: "REFUSED", colour: "#ec4647" }, { event: "pay", colour: "#257de0" }];
+  const AC_GUESS = "REFUSED 92 %";
+  const AC_STEP_MS = 700;
+  function buildAutocomplete() {
+    const line = document.getElementById("acline");
+    const ghost = document.getElementById("acghost");
+    let timers = [];
+    const addChip = step => {
+      const chip = el({ tag: "span", html: true, attrs: { class: "ac-chip", style: `--chip:${step.colour}` } });
+      chip.textContent = step.event;
+      line.insertBefore(chip, line.querySelector(".ac-type"));
+    };
+    const clear = () => {
+      timers.forEach(clearTimeout);
+      timers = [];
+      line.querySelectorAll(".ac-chip").forEach(chip => chip.remove());
+      ghost.textContent = "";
+    };
+    const settle = () => {
+      clear();
+      AC_STEPS.forEach(addChip);
+      ghost.textContent = AC_GUESS;
+    };
+    const play = () => {
+      clear();
+      AC_STEPS.forEach((step, index) => timers.push(setTimeout(() => addChip(step), index * AC_STEP_MS)));
+      timers.push(setTimeout(() => { ghost.textContent = AC_GUESS; }, AC_STEPS.length * AC_STEP_MS));
+    };
+    const card = line.closest(".card-box");
+    settle();
+    card.addEventListener("mouseenter", play);
+    card.addEventListener("mouseleave", settle);
+  }
+
+  buildFollow(); buildHill(); buildAutocomplete();
+
+  /* ---- count-ups run when their slide plays ---- */
+  function runCounts(slide) {
+    slide.querySelectorAll("[data-count]").forEach(node => {
+      const target = parseFloat(node.dataset.count);
+      const decimals = parseInt(node.dataset.dec || "0", 10);
+      const suffix = node.dataset.suffix || "";
+      const holder = node.closest(".a");
+      const delay = holder ? parseFloat(holder.style.getPropertyValue("--d")) || 0 : 0;
+      const format = value => value.toLocaleString("en", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
+      node.textContent = format(0);
+      setTimeout(() => {
+        const start = performance.now();
+        const step = now => {
+          const progress = Math.min(1, (now - start) / 900);
+          node.textContent = format(target * (1 - Math.pow(1 - progress, 3)));
+          if (progress < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }, delay * 1000);
+    });
+  }
+
+  /* ---- slides play each time they enter ---- */
+  const slides = [...document.querySelectorAll(".slide")];
+  const counter = document.getElementById("count");
+  const bar = document.getElementById("bar");
+  const isShot = Boolean(document.documentElement.dataset.shot);
+  function play(slide) {
+    slide.classList.remove("on");
+    void slide.offsetWidth;
+    slide.classList.add("on");
+    if (!isShot) runCounts(slide);
+  }
+  function current() {
+    const middle = window.innerHeight / 2;
+    return slides.findIndex(slide => { const box = slide.getBoundingClientRect(); return box.top <= middle && box.bottom > middle; });
+  }
+
+  /* ---- backdrop: three colour fields stay in place; only their colours change per slide (colour, strength) ---- */
+  const FIELD_PLACES = [[88, 8], [10, 92], [95, 100]];
+  const BLUE = "#257de0", AQUA = "#00a888", RED = "#ec4647", GREY = "#a19fb2";
+  const SCENES = [
+    [[RED, .30], [BLUE, .22], [AQUA, .10]],
+    [[BLUE, .28], [BLUE, .16], [AQUA, .10]],
+    [[BLUE, .26], [AQUA, .18], [GREY, .10]],
+    [[BLUE, .28], [BLUE, .16], [AQUA, .10]],
+    [[BLUE, .22], [RED, .18], [GREY, .10]],
+  ];
+  const FAINT = .45;
+  const fields = [...document.querySelectorAll(".field")];
+  function showScene(index) {
+    const scene = SCENES[index % SCENES.length];
+    fields.forEach((field, fieldIndex) => {
+      const [colour, strength] = scene[fieldIndex];
+      const [x, y] = FIELD_PLACES[fieldIndex];
+      field.style.transform = `translate(${x}vw, ${y}vh)`;
+      field.firstElementChild.style.backgroundColor = colour;
+      field.firstElementChild.style.opacity = strength * FAINT;
+    });
+  }
+  function updateHud() {
+    const index = Math.max(0, current());
+    showScene(index);
+    counter.textContent = `${String(index + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`;
+    bar.style.width = `${(index + 1) / slides.length * 100}%`;
+  }
+
+  /* screenshot mode: <html data-shot="N"> shows slide N alone, fully built */
+  if (isShot) {
+    const slide = slides[parseInt(document.documentElement.dataset.shot, 10) - 1];
+    slide.classList.add("shot");
+    showScene(slides.indexOf(slide));
+    play(slide);
+  } else {
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting && !entry.target.classList.contains("on")) play(entry.target);
+        if (!entry.isIntersecting) entry.target.classList.remove("on");
+      });
+      updateHud();
+    }, { threshold: [0, .45] });
+    slides.forEach(slide => observer.observe(slide));
+    updateHud();
+    window.addEventListener("scroll", updateHud, { passive: true });
+  }
+
+  /* ---- keys: arrows / space / page keys move, F goes full screen ---- */
+  function go(offset) {
+    const index = Math.max(0, current());
+    slides[Math.min(slides.length - 1, Math.max(0, index + offset))].scrollIntoView({ behavior: "smooth" });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.target.closest?.("input, textarea, [contenteditable]")) return;
+    if (["ArrowRight", "ArrowDown", "PageDown", " "].includes(event.key)) { event.preventDefault(); go(1); }
+    if (["ArrowLeft", "ArrowUp", "PageUp"].includes(event.key)) { event.preventDefault(); go(-1); }
+    if (event.key === "f" || event.key === "F") document.documentElement.requestFullscreen?.();
+  });
+
+  /* ---- one tooltip for every mark with data-tip ---- */
+  const tip = document.getElementById("tip");
+  document.addEventListener("mousemove", event => {
+    const target = event.target.closest?.("[data-tip]");
+    if (!target) { tip.classList.remove("show"); return; }
+    tip.innerHTML = target.getAttribute("data-tip");
+    tip.classList.add("show");
+    tip.style.left = `${Math.min(window.innerWidth - 320, event.clientX + 16)}px`;
+    tip.style.top = `${event.clientY + 16}px`;
+  });
+})();
+</script>
+</body>
+</html>
