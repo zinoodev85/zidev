@@ -418,6 +418,43 @@ final class ZidevView: LocalProcessTerminalView {
     /// the emulator, kept from the first reply it sends (SwiftTerm hands it out nowhere else)
     nonisolated(unsafe) var emulator: Terminal?
 
+    /// ZI96: redraw cap. SwiftTerm draws one frame per display tick while bytes keep arriving (60-120 per second,
+    /// WindowServer ~37% on a busy Claude pane). Bytes are fed in batches, at most every 50 ms (20 draws per second):
+    /// the first batch after a quiet spell at once, later ones held for one trailing flush, so the last output always
+    /// shows. Within 100 ms of a key press the cap is off (echo is instant). ZIDEV_NOCAP=1 turns the cap off.
+    static let capOn = ProcessInfo.processInfo.environment["ZIDEV_NOCAP"] != "1"
+    private let capLock = NSLock()
+    nonisolated(unsafe) private var held: [UInt8] = []
+    nonisolated(unsafe) private var flushDue = false
+    nonisolated(unsafe) private var lastFlush = 0.0
+    nonisolated(unsafe) var lastInput = 0.0
+
+    nonisolated override func dataReceived(slice: ArraySlice<UInt8>) {
+        guard ZidevView.capOn else { return super.dataReceived(slice: slice) }
+        let now = ProcessInfo.processInfo.systemUptime
+        capLock.lock()
+        held.append(contentsOf: slice)
+        if flushDue { capLock.unlock(); return }
+        let wait = lastFlush + 0.05 - now
+        if wait <= 0 || now - lastInput < 0.1 {
+            let out = held; held = []; lastFlush = now
+            capLock.unlock()
+            super.dataReceived(slice: out[...])
+        } else {
+            flushDue = true
+            capLock.unlock()
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.flushHeld() }
+        }
+    }
+
+    nonisolated private func flushHeld() {
+        capLock.lock()
+        let out = held; held = []; flushDue = false
+        lastFlush = ProcessInfo.processInfo.systemUptime
+        capLock.unlock()
+        if !out.isEmpty { super.dataReceived(slice: out[...]) }
+    }
+
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
         emulator = source
         super.send(source: source, data: data)
@@ -577,6 +614,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             if e.window === self.panel && e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers != "v" {
                 return nil
             }
+            self.term.lastInput = ProcessInfo.processInfo.systemUptime
             return self.term.zidevKey(e) ? nil : e  // before the menu and the terminal see it
         }
         clickWatch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
