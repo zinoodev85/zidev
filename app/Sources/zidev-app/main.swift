@@ -418,47 +418,11 @@ final class ZidevView: LocalProcessTerminalView {
     /// the emulator, kept from the first reply it sends (SwiftTerm hands it out nowhere else)
     nonisolated(unsafe) var emulator: Terminal?
 
-    /// ZI96: redraw cap. SwiftTerm draws one frame per display tick while bytes keep arriving (60-120 per second,
-    /// WindowServer ~37% on a busy Claude pane). Bytes are fed in batches, at most every 50 ms (20 draws per second):
-    /// the first batch after a quiet spell at once, later ones held for one trailing flush, so the last output always
-    /// shows. Within 100 ms of a key press the cap is off (echo is instant). ZIDEV_NOCAP=1 turns the cap off.
+    /// ZI96: redraw cap, at most 20 frames a second (SwiftTerm patch, app/swiftterm-framecap.patch: its frame driver
+    /// skips a due frame while one drew under 50 ms ago and no key was pressed in the last 100 ms; the dirty flag
+    /// stays, so the next display tick draws the last output). Bytes are fed as before. ZIDEV_NOCAP=1 turns it off.
     static let capOn = ProcessInfo.processInfo.environment["ZIDEV_NOCAP"] != "1"
-    private let capLock = NSLock()
-    nonisolated(unsafe) private var held: [UInt8] = []
-    nonisolated(unsafe) private var flushDue = false
-    nonisolated(unsafe) private var lastFlush = 0.0
-    nonisolated(unsafe) private var lastInputAt = 0.0
-
-    /// threading: dataReceived runs on SwiftTerm's parse thread, flushHeld on main; capLock is held across take+feed,
-    /// so feeds are serial and in byte order, and it guards lastInput too.
-    nonisolated override func dataReceived(slice: ArraySlice<UInt8>) {
-        guard ZidevView.capOn else { return super.dataReceived(slice: slice) }
-        let now = ProcessInfo.processInfo.systemUptime
-        capLock.lock()
-        defer { capLock.unlock() }
-        held.append(contentsOf: slice)
-        if flushDue { return }
-        let wait = lastFlush + 0.05 - now
-        if wait <= 0 || now - lastInputAt < 0.1 {
-            let out = held; held = []; lastFlush = now
-            super.dataReceived(slice: out[...])
-        } else {
-            flushDue = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.flushHeld() }
-        }
-    }
-
-    nonisolated private func flushHeld() {
-        capLock.lock()
-        defer { capLock.unlock() }
-        let out = held; held = []; flushDue = false
-        lastFlush = ProcessInfo.processInfo.systemUptime
-        if !out.isEmpty { super.dataReceived(slice: out[...]) }
-    }
-
-    nonisolated func noteInput() {
-        capLock.lock(); lastInputAt = ProcessInfo.processInfo.systemUptime; capLock.unlock()
-    }
+    static func setupCap() { FrameCap.minIntervalNs = capOn ? 50_000_000 : 0 }
 
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
         emulator = source
@@ -594,6 +558,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
     var zidevEnded = false  // ZI79: zidev ended in the window; it starts again when the window shows
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        ZidevView.setupCap()
         menu()
         term = makeTerm(NSRect(x: 0, y: 0, width: 1200, height: 760))
         let frame = framed(term)
@@ -619,7 +584,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             if e.window === self.panel && e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers != "v" {
                 return nil
             }
-            self.term.noteInput()
+            FrameCap.lastInputNs = DispatchTime.now().uptimeNanoseconds
             return self.term.zidevKey(e) ? nil : e  // before the menu and the terminal see it
         }
         clickWatch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
@@ -844,7 +809,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             p.selectNone()
         }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
-        term.probe(more: "panel \(panel != nil) front \(front) clips \(clips.index.count)", below: below)
+        term.probe(more: "panel \(panel != nil) front \(front) clips \(clips.index.count) frames \(FrameCap.drawn) skipped \(FrameCap.skipped)", below: below)
     }
 
     /// ZI78: zidev.app starts at login, once it is the one in Applications (`zidev app`); asked once, so

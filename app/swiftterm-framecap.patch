@@ -1,0 +1,35 @@
+--- a/Sources/SwiftTerm/Apple/FrameDriver.swift
++++ b/Sources/SwiftTerm/Apple/FrameDriver.swift
+@@ -231,6 +231,15 @@
+     }
+ }
+ #endif
++
++/// zidev: a frame cap. Main thread only.
++public enum FrameCap {
++    nonisolated(unsafe) public static var minIntervalNs: UInt64 = 0
++    nonisolated(unsafe) public static var lastInputNs: UInt64 = 0
++    nonisolated(unsafe) public static var drawn = 0
++    nonisolated(unsafe) public static var skipped = 0
++    nonisolated(unsafe) static var lastFrameNs: UInt64 = 0
++}
+ 
+ /// Counters that describe frame-driver behavior over a measurement window.
+ struct FrameDriverCounters: Sendable {
+@@ -507,7 +516,16 @@
+             counters.immediateTicks += 1
+         }
+         counters.ticks += 1
++        if dirty, FrameCap.minIntervalNs > 0 {
++            let now = DispatchTime.now().uptimeNanoseconds
++            if now &- FrameCap.lastFrameNs < FrameCap.minIntervalNs && now &- FrameCap.lastInputNs > 100_000_000 {
++                FrameCap.skipped += 1
++                return  // stays dirty and the link keeps running: a later tick draws it
++            }
++        }
+         if dirty {
++            FrameCap.lastFrameNs = DispatchTime.now().uptimeNanoseconds
++            FrameCap.drawn += 1
+             dirty = false
+             idleTickCount = 0
+             shouldCall = true
