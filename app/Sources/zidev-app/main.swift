@@ -427,32 +427,37 @@ final class ZidevView: LocalProcessTerminalView {
     nonisolated(unsafe) private var held: [UInt8] = []
     nonisolated(unsafe) private var flushDue = false
     nonisolated(unsafe) private var lastFlush = 0.0
-    nonisolated(unsafe) var lastInput = 0.0
+    nonisolated(unsafe) private var lastInputAt = 0.0
 
+    /// threading: dataReceived runs on SwiftTerm's parse thread, flushHeld on main; capLock is held across take+feed,
+    /// so feeds are serial and in byte order, and it guards lastInput too.
     nonisolated override func dataReceived(slice: ArraySlice<UInt8>) {
         guard ZidevView.capOn else { return super.dataReceived(slice: slice) }
         let now = ProcessInfo.processInfo.systemUptime
         capLock.lock()
+        defer { capLock.unlock() }
         held.append(contentsOf: slice)
-        if flushDue { capLock.unlock(); return }
+        if flushDue { return }
         let wait = lastFlush + 0.05 - now
-        if wait <= 0 || now - lastInput < 0.1 {
+        if wait <= 0 || now - lastInputAt < 0.1 {
             let out = held; held = []; lastFlush = now
-            capLock.unlock()
             super.dataReceived(slice: out[...])
         } else {
             flushDue = true
-            capLock.unlock()
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.flushHeld() }
         }
     }
 
     nonisolated private func flushHeld() {
         capLock.lock()
+        defer { capLock.unlock() }
         let out = held; held = []; flushDue = false
         lastFlush = ProcessInfo.processInfo.systemUptime
-        capLock.unlock()
         if !out.isEmpty { super.dataReceived(slice: out[...]) }
+    }
+
+    nonisolated func noteInput() {
+        capLock.lock(); lastInputAt = ProcessInfo.processInfo.systemUptime; capLock.unlock()
     }
 
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
@@ -614,7 +619,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             if e.window === self.panel && e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers != "v" {
                 return nil
             }
-            self.term.lastInput = ProcessInfo.processInfo.systemUptime
+            self.term.noteInput()
             return self.term.zidevKey(e) ? nil : e  // before the menu and the terminal see it
         }
         clickWatch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
@@ -788,6 +793,12 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
 
     func windowDidMiniaturize(_ n: Notification) { if n.object as AnyObject === window { setDrawing(false) } }
 
+    /// back from the Dock: occlusion may have turned visible while still miniaturized, so look again
+    func windowDidDeminiaturize(_ n: Notification) {
+        guard n.object as AnyObject === window else { return }
+        setDrawing(windowDraws(visible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized))
+    }
+
     func setDrawing(_ on: Bool) {
         guard let term, term.isHidden == on else { return }  // isHidden is the state: hidden = not drawing
         term.isHidden = !on
@@ -826,12 +837,6 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             try? FileManager.default.removeItem(atPath: close)
             window.performClose(nil)
         }
-    /// back from the Dock: occlusion may have turned visible while still miniaturized, so look again
-    func windowDidDeminiaturize(_ n: Notification) {
-        guard n.object as AnyObject === window else { return }
-        setDrawing(windowDraws(visible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized))
-    }
-
         var below = ""
         if let p = paletteTerm {  // what the panel shows
             p.selectAll()
