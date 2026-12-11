@@ -7296,7 +7296,7 @@ esac
         t("send-keys", "-t", f"{wid}.0", "F12", "q")  # New Qwen session in the right-click menu
         check("ZQ1: New Qwen session in a project's menu: a second Qwen session there",
               wait(lambda: len(qwen_sessions()) == 2 and qwen_file("qwen-args").count("--session-id") == 2))
-        check("ZQ1: the sidebar marks a Qwen session", "qwen ·" in t("capture-pane", "-p", "-t", f"{wid}.0"))
+        check("ZQ1: the sidebar marks a Qwen session", wait(lambda: "qwen ·" in t("capture-pane", "-p", "-t", f"{wid}.0")))
         # ZQ2: an opencode session runs opencode
         zid11 = json.loads(z("new", proj5, "--json", "--opencode", "--prompt", "hi opencode").stdout)["id"]
         check("ZQ2: zidev new --opencode: opencode starts with the session's id and the prompt",
