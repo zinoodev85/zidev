@@ -788,6 +788,12 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             try? FileManager.default.removeItem(atPath: close)
             window.performClose(nil)
         }
+    /// back from the Dock: occlusion may have turned visible while still miniaturized, so look again
+    func windowDidDeminiaturize(_ n: Notification) {
+        guard n.object as AnyObject === window else { return }
+        setDrawing(windowDraws(visible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized))
+    }
+
         var below = ""
         if let p = paletteTerm {  // what the panel shows
             p.selectAll()
