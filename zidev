@@ -2056,6 +2056,21 @@ def cmd_logs(args):
     os.execvp("tail", ["tail", "-n", "60", *(["-f"] if "-f" in args else []), LOG])
 
 
+def tool_broken(path, flag):
+    """Why a tool found on PATH does not start (a library it needs is gone after a brew upgrade), or "".
+    Its file being there is not enough: bat once crashed at start and every preview came out blank."""
+    try:
+        r = subprocess.run([path, flag], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return ""  # slow, but it runs
+    except OSError as e:
+        return str(e)
+    if r.returncode >= 0 and r.returncode != 134 and "Library not loaded" not in r.stderr:  # 134: the shell's abort
+        return ""
+    lines = [l.strip() for l in r.stderr.splitlines() if l.strip()]
+    return (lines[0] if lines else f"exit {r.returncode}")[:120]
+
+
 def cmd_doctor():
     ok = True
 
@@ -2073,7 +2088,9 @@ def cmd_doctor():
                               ("delta", "brew install git-delta", False),
                               ("micro", "brew install micro", False), ("rg", "brew install ripgrep", False)):
         path = shutil.which(tool)
-        check(bool(path), f"{tool}" + ("" if needed else " (commands bar)") + (f"  {path}" if path else ""), fix)
+        broken = path and tool_broken(path, "-V" if tool == "tmux" else "--version")
+        check(bool(path) and not broken, f"{tool}" + ("" if needed else " (commands bar)") + (f"  {path}" if path else "")
+              + (f": does not start ({broken})" if broken else ""), fix if not path else f"brew reinstall {tool} (or what it says)")
     v = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout.split()
     ver = v[1] if len(v) > 1 else "?"
     check(ver >= "3.3", f"tmux {ver} (3.3+ for extended keys)", "brew upgrade tmux")
@@ -7334,6 +7351,14 @@ esac
               and "ses_other/interrupt" not in posts)
         os.remove(f"{home}/opencode-active")
         check("doctor runs", "tools" in z("doctor").stdout)
+        os.makedirs(f"{root}/brokenbin", exist_ok=True)
+        with open(f"{root}/brokenbin/bat", "w") as f:  # as bat was when Homebrew moved a library it links
+            f.write("#!/bin/sh\necho 'dyld: Library not loaded: libllhttp.9.4.dylib' >&2\nkill -ABRT $$\n")
+        os.chmod(f"{root}/brokenbin/bat", 0o755)
+        doc = z("doctor", extra={"PATH": f"{root}/brokenbin:{env['PATH']}"})
+        check("doctor: a tool that is there but does not start is marked ✗, with why",
+              doc.returncode == 1 and any("bat" in l and "✗" in l and "does not start" in l and "Library not loaded" in l
+                                          for l in doc.stdout.splitlines()))
     finally:
         if client:
             client.kill()
