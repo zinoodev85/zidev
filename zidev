@@ -2305,9 +2305,10 @@ def cmd_run(zid):
     os.environ["ZIDEV_ID"] = zid
     signal.signal(signal.SIGUSR1, _on_wake)
     tmux("set", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@zidev_standby", "1")  # the sidebar may stop / wake it
+    checked = False  # the saved transcript is known not cold (or the investor woke it)
     if read_status(zid).get("state") == "standby":  # was in standby when zidev stopped: stays so
         wait_standby(zid)
-    checked = False  # the saved transcript is known not cold (or the investor woke it)
+        checked = True  # woken: it starts now, not back to standby until a second wake
     was_busy = read_status(zid).get("state") == "working"  # a restart resumes only what was mid-turn; the idle ones wait in standby, so 17 Claudes do not start at once
     while True:
         s = next((s for s in load_state()["sessions"] if s["id"] == zid), None)
@@ -7301,6 +7302,12 @@ esac
         restart9()
         check("pane loop restart: a session that was mid-turn resumes at once, no standby",
               wait(lambda: args().count("--resume cid-1") == resumes + 1) and status(zid9).get("state") != "standby")
+        write_json(f"{home}/status/{zid9}.json", {**status(zid9), "state": "standby"})
+        restart9()  # zidev restarted while it was in standby
+        wait(lambda: "standby: Claude stopped" in t("capture-pane", "-p", "-t", pane9))
+        os.kill(int(t("display", "-p", "-t", pane9, "#{pane_pid}")), signal.SIGUSR1)  # shown: one wake, as the sidebar sends
+        check("pane loop: a session in standby since the restart resumes on the first wake, not after a second",
+              wait(lambda: args().count("--resume cid-1") == resumes + 2, 2) and status(zid9).get("state") != "standby")
         z("close", zid9)
         # ZQ1: a Qwen session runs Qwen Code, with zidev's hooks
         qwen_file = lambda name: open(f"{home}/{name}").read() if os.path.exists(f"{home}/{name}") else ""
