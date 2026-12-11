@@ -16,8 +16,11 @@ if [ "$1" = icon ]; then
   iconutil -c icns build/zidev.iconset -o zidev.icns
 fi
 # ZI96 frame cap: a small patch to SwiftTerm's frame driver (no public hook exists); applied once to the checkout
+# the patch is made for SwiftTerm 1.99.0 (the version pinned in Package.resolved)
 ST=.build/checkouts/SwiftTerm
-if [ -d $ST ] && ! grep -q FrameCap $ST/Sources/SwiftTerm/Apple/FrameDriver.swift; then
+[ -d $ST ] || swift package resolve  # fresh clone: fetch the checkouts first
+[ -d $ST ] || { echo "build.sh: $ST missing after swift package resolve" >&2; exit 1; }
+if ! grep -q FrameCap $ST/Sources/SwiftTerm/Apple/FrameDriver.swift; then
   chmod u+w $ST/Sources/SwiftTerm/Apple/FrameDriver.swift && patch -p1 -d $ST < swiftterm-framecap.patch
 fi
 swift build -c release --disable-sandbox  # no nested sandbox: brew builds in one
