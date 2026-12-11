@@ -70,6 +70,9 @@ An opencode command: it opens an opencode session in the project.
 ZQ3 **opencode status.**
 An opencode session reports its status (working, waiting, done) to zidev.
 
+ZI103 **Skills in the repo.**
+Shared agent skills live in the repo under `skills/`; a link from ~/.claude/skills keeps them current with `git pull`.
+
 ## Done
 
 ZD1 **Done takes an open MR.**
