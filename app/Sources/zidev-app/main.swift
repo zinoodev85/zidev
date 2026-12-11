@@ -410,6 +410,9 @@ struct Theme {
         0x686868, 0xdd7975, 0x58e790, 0xece100, 0xa7abf2, 0xe17ee1, 0x60fdff, 0xffffff])
 }
 
+/// ZI95: does a window draw? Not while minimized or with no part of it visible.
+func windowDraws(visible: Bool, miniaturized: Bool) -> Bool { visible && !miniaturized }
+
 final class ZidevView: LocalProcessTerminalView {
     var keys: [String: String] = [:]
     /// the emulator, kept from the first reply it sends (SwiftTerm hands it out nowhere else)
@@ -479,7 +482,7 @@ final class ZidevView: LocalProcessTerminalView {
         let shown = NSApp.isActive && !NSApp.isHidden && window?.isVisible == true
         guard let t = emulator else { return }
         var out = "shown \(shown) floating \(window?.level == .floating) rows \(t.rows) yDisp \(t.buffer.yDisp) inputMonitoring \(CGPreflightListenEventAccess()) " +
-            "tap \(DoubleTap.tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false) keys \(keys.count) \(more)\n"
+            "drawing \(!isHidden) tap \(DoubleTap.tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false) keys \(keys.count) \(more)\n"
         for r in 0..<t.rows {
             out += String(format: "%2d ", r) + (t.getLine(row: r)?.translateToString(trimRight: true) ?? "-") + "\n"
         }
@@ -545,6 +548,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
     var keyWatch: Any?
     var clickWatch: Any?
     var paletteArgv: [String] = []
+    var drawStateChanges = 0  // how often drawing was switched (the probe shows it)
     var zidevEnded = false  // ZI79: zidev ended in the window; it starts again when the window shows
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -734,6 +738,24 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
         p.orderOut(nil)
         paletteTerm?.terminate()
         paletteTerm = nil
+    }
+
+    /// ZI95: a window nobody sees (minimized, fully covered, on another Space) draws nothing: Metal off and
+    /// the view hidden, so no frame, layer update or reflow runs. The emulator keeps taking bytes, so the
+    /// screen is right the moment the window shows again.
+    func windowDidChangeOcclusionState(_ n: Notification) {
+        guard n.object as AnyObject === window else { return }
+        setDrawing(windowDraws(visible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized))
+    }
+
+    func windowDidMiniaturize(_ n: Notification) { if n.object as AnyObject === window { setDrawing(false) } }
+
+    func setDrawing(_ on: Bool) {
+        guard let term, term.isHidden == on else { return }  // isHidden is the state: hidden = not drawing
+        term.isHidden = !on
+        try? term.setUseMetal(on)
+        if on { term.requestRedraw() }
+        drawStateChanges += 1
     }
 
     /// a click into another app closes the palette panel
