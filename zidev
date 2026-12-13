@@ -957,7 +957,7 @@ Sidebar:
 {keys}
 
 Everywhere: cmd-b hide / show sidebar · cmd-↑ / cmd-↓ item above / below · cmd-t terminal next to Claude ·
-cmd-shift-t new terminal tab · cmd-w close tab · esc closes preview, viewer, changes, editor (no q) ·
+cmd-shift-t new terminal tab · cmd-w close tab, preview, else the session · esc closes preview, viewer, changes, editor (no q) ·
 cmd-k palette, like WebStorm's Search Everywhere: actions, projects, sessions, the project's scripts and files, text in its files, apps, Google; tabs on top, ⇥ switches (ctrl-q too).
 Preview: esc close, ⏎ keep as tab, e edit, l line numbers. Editor (micro): usual mac keys (cmd-x / c / v / f / a / s / z).
 
@@ -4065,10 +4065,15 @@ def cmd_tab(args):
         claude = claude_tab(zid)
         if claude:
             select_tab(claude["pane"])
-    elif action == "close-key":  # cmd-w: the focused tab, else the preview; never a tab you don't see focused
-        t = find_tab(pane) or (floating_in(session_windows().get(zid)) if zid else None)
-        if t:
+    elif action == "close-key":  # cmd-w: the focused tab, else the preview, else the session (its Claude or
+        # the sidebar focused); never a tab you don't see focused
+        t = find_tab(pane)
+        if not (t and t["kind"] != "claude"):
+            t = (floating_in(session_windows().get(zid)) if zid else None) or t
+        if t and t["kind"] != "claude":
             close_tab(t["pane"])
+        elif zid:
+            close_session(zid, "cmd-w")
     elif action == "git" and zid:  # changes off: they go on (ZI28)
         cwd = session_of(zid).get("cwd")
         if "git" not in always(cwd):
@@ -4958,7 +4963,7 @@ class Sidebar:
             ("→ / ←", "unfold / fold project or changes; ← on a row: up to its project"),
             ("esc", "drop the pick list"), ("right click", "menu: close, rename, …"), ("wheel", "scrolls the list"),
             ("cmd-b", "hide / show the sidebar"), ("cmd-↑ / ↓", "item above / below"),
-            ("cmd-t", "terminal next to Claude"), ("cmd-shift-t", "new terminal tab"), ("cmd-w", "close tab"),
+            ("cmd-t", "terminal next to Claude"), ("cmd-shift-t", "new terminal tab"), ("cmd-w", "close tab / session"),
             ("ctrl-q", "palette too (terminals without zidev's keys)"), ("", ""), ("", "any key closes this")]
 
     def draw_help(self, h, w):
@@ -5957,6 +5962,20 @@ def cmd_apptest():
     with open(f"{HOME}/probe-type", "w") as f:
         f.write("\x1b")
     check("esc closes the panel", wait_for(lambda: "panel false" in probe(), 3))
+    # cmd-w on a session's Claude closes the session (a throwaway one, its window a plain cat)
+    zidw = "apptest-cmdw"
+    with edit_state() as d:
+        d["sessions"].append({"id": zidw, "cwd": tempfile.gettempdir(), "title": "apptest cmd-w"})
+    ww = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{SESSION}:", "sh -c 'exec cat'")
+    tmux("set", "-w", "-t", ww, "@zidev_id", zidw)
+    tmux("select-window", "-t", ww)
+    time.sleep(0.4)
+    probe(press="cmd-w")
+    check("cmd-w on a session's Claude closes the session", wait_for(
+        lambda: zidw not in session_windows() and all(x["id"] != zidw for x in load_state()["sessions"]), 3))
+    if zidw in session_windows() or any(x["id"] == zidw for x in load_state()["sessions"]):
+        close_session(zidw, "apptest")
+    tmux("select-window", "-t", back)
     # ZI79: the close button hides the window; the app keeps running (its probe answers), zidev stays in it
     open(f"{HOME}/probe-close", "w").close()
     check("the close button hides the window, the app keeps running", "shown false" in probe())
@@ -7501,6 +7520,12 @@ esac
         check("close: the session and its window are gone, no such session exits 3",
               r8.returncode == 0 and wait(lambda: zid7 not in wins()) and zid7 not in
               [x["id"] for x in read_json(f"{home}/sessions.json", {})["sessions"]] and z("close", zid7).returncode == 3)
+        zidw = json.loads(z("new", proj5, "--json", "--keep").stdout)["id"]
+        wait(lambda: zidw in wins())
+        z("tab", "close-key", f"{wins().get(zidw)}.1")
+        check("cmd-w on a session's Claude closes the session",
+              wait(lambda: zidw not in wins()) and zidw not in
+              [x["id"] for x in read_json(f"{home}/sessions.json", {})["sessions"]])
         # pane loop on (re)start: a cold or idle saved transcript goes to standby, one that was mid-turn resumes (W1000)
         zid9 = json.loads(z("new", proj5, "--json", "--keep", "--env", "ZIDEV_TEST_SAY=3").stdout)["id"]
         wait(lambda: zid9 in wins() and f"--session-id {zid9}" in args())
