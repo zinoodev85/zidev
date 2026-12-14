@@ -23,6 +23,10 @@ Needs macOS and iTerm. Brings tmux, Python and the viewers (bat, delta, glow, mi
 
 - `artifact`: an HTML page about a topic: presentation, questions page, status page or report with charts. Publishes with the `publish-artifact` skill.
 
+`output-styles/` holds answer styles (how Claude talks to you). On start zidev links each one into `~/.claude/output-styles/`; pick one with `/output-style` or `/config`.
+
+- `azin`: English, very short, plain words, result first; long texts for others in two parts (people on top, AI below); numbered items and decisions with lettered options.
+
 ## App
 
 **zidev.app**: zidev in a window of its own, with its own Dock icon. `brew install` brings it ready built (no Xcode tools needed); `zidev app` puts it

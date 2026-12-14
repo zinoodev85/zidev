@@ -872,6 +872,7 @@ def show_window(wid):
 
 
 SKILL_DIR = os.environ.get("ZIDEV_SKILL_DIR") or os.path.expanduser("~/.claude/skills/zidev")
+STYLES_DIR = os.environ.get("ZIDEV_STYLES_DIR") or os.path.expanduser("~/.claude/output-styles")
 SKILL = """---
 name: zidev
 description: What zidev is and how to work inside it. Use when running in a zidev session (env ZIDEV_ID is set), when the user mentions zidev, its sidebar, tabs, preview or changes tab, asks to rename the project, show them a file, or open a new session, or says /zidev done (the task is finished).
@@ -984,6 +985,7 @@ def install_skill():
         with open(path, "w") as f:
             f.write(text)
     link_skills()
+    link_styles()
 
 
 def link_skills():
@@ -993,6 +995,20 @@ def link_skills():
     for name in sorted(os.listdir(src)) if os.path.isdir(src) else []:
         link = os.path.join(dest, name)
         if os.path.isfile(os.path.join(src, name, "SKILL.md")) and not os.path.lexists(link):
+            with contextlib.suppress(OSError):
+                os.symlink(os.path.join(src, name), link)
+
+
+def link_styles():
+    """ZI104: each answer style in the repo's output-styles/ gets a link in ~/.claude/output-styles/NAME.md,
+    so git pull keeps it current. A style of that name the user has there already is left alone."""
+    src = os.path.join(HERE, "output-styles")
+    names = sorted(n for n in os.listdir(src) if n.endswith(".md")) if os.path.isdir(src) else []
+    if names:
+        os.makedirs(STYLES_DIR, exist_ok=True)
+    for name in names:
+        link = os.path.join(STYLES_DIR, name)
+        if not os.path.lexists(link):
             with contextlib.suppress(OSError):
                 os.symlink(os.path.join(src, name), link)
 
@@ -5860,7 +5876,7 @@ def cmd_selftest():
     os.chmod(f"{root}/opencode", 0o755)
     sock = f"zidev-selftest-{os.getpid()}"
     env = {**os.environ, "ZIDEV_HOME": home, "ZIDEV_SOCKET": sock, "ZIDEV_CLAUDE": fake, "ZIDEV_QWEN": f"{root}/qwen", "ZIDEV_OPENCODE": f"{root}/opencode",
-           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill",
+           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill", "ZIDEV_STYLES_DIR": f"{root}/styles",
            "ZIDEV_OPENER": browser, "ZIDEV_COPY": f"{root}/copy", "ZIDEV_PASTE": f"{root}/paste", "ZIDEV_TELL_APP": f"{root}/tell",
            "TODO_HOME": f"{root}/todo-home"}
     env.pop("TMUX", None)
@@ -5917,6 +5933,8 @@ def cmd_selftest():
               "name: zidev" in skill() and "rename-project" in skill() and "cmd-b" in skill() and SELF in skill())
         check("ZI103: start links the repo's skills beside zidev's own",
               os.path.realpath(f"{root}/artifact") == os.path.join(HERE, "skills", "artifact"))
+        check("ZI104: start links the repo's answer styles into the styles folder",
+              os.path.realpath(f"{root}/styles/azin.md") == os.path.join(HERE, "output-styles", "azin.md"))
         wid = wins().get(zid, "")
         args = lambda: open(f"{home}/claude-args").read()
         check("claude runs with hook settings", wait(lambda: "--settings" in args()))
