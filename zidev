@@ -496,6 +496,7 @@ def select_tab(pane, zid=None, focus=True):
             fill_window(t, wid)
     tmux("set", "-p", "-t", pane, "@zidev_used", str(next_seq()))
     if focus:
+        fit_windows(wid)
         tmux_all(["select-window", "-t", wid], ["select-pane", "-t", pane])
     settle(wid)
     sync_tabs(t["project"])
@@ -866,7 +867,29 @@ def zid_of_pane(pane):
     return owner or zid or os.environ.get("ZIDEV_ID")
 
 
+def fit_windows(wid=None):
+    """A window out of view keeps the size it had when last shown; shown at another size, tmux stretches its
+    sidebar and it draws once at that width (a flash of the tree unfolded). So every window is kept at the
+    view's size (on client-resized, and before one shows: wid alone) and new ones start at it (default-size)."""
+    fmt = "#{window_id} #{pane_index} #{window_width} #{window_height} #{pane_floating_flag}"
+    out = tmux_all(["display", "-p", "-t", f"{SESSION}:", "#{window_width} #{window_height}"],
+                   ["display", "-p", "-t", f"{wid}.0", fmt] if wid else ["list-panes", "-s", "-t", SESSION, "-F", fmt])
+    size, _, panes = (out or "").partition("\n")
+    if not size or not panes:
+        return
+    w, h = size.split()
+    cmds = [["set", "-g", "default-size", f"{w}x{h}"]]
+    for win, idx, ww, wh, floating in (l.split() for l in panes.splitlines()):
+        if idx == "0" and (ww, wh) != (w, h) and (wid is None or win == wid):
+            cmds += [["resize-window", "-t", win, "-x", w, "-y", h], ["set", "-wu", "-t", win, "window-size"]]
+            if floating == "0" and int(w) > sidebar_width() + 20:
+                cmds.append(["resize-pane", "-t", f"{win}.0", "-x", str(sidebar_width())])
+    if wid is None or len(cmds) > 1:
+        tmux_all(*cmds)
+
+
 def show_window(wid):
+    fit_windows(wid)
     tmux("select-window", "-t", wid)
     tmux("select-pane", "-t", f"{wid}.1")
 
@@ -957,7 +980,7 @@ Sidebar:
 {keys}
 
 Everywhere: cmd-b hide / show sidebar · cmd-↑ / cmd-↓ item above / below · cmd-t terminal next to Claude ·
-cmd-shift-t new terminal tab · cmd-w close tab, preview, else the session · esc closes preview, viewer, changes, editor (no q) ·
+cmd-shift-t new terminal tab · cmd-n new session · cmd-w close tab, preview, else the session · esc closes preview, viewer, changes, editor (no q) ·
 cmd-k palette, like WebStorm's Search Everywhere: actions, projects, sessions, the project's scripts and files, text in its files, apps, Google; tabs on top, ⇥ switches (ctrl-q too).
 Preview: esc close, ⏎ keep as tab, e edit, l line numbers. Editor (micro): usual mac keys (cmd-x / c / v / f / a / s / z).
 
@@ -1098,8 +1121,29 @@ def log_close(zid, by):
     log(f"close {zid} by pid={os.getpid()} ppid={ppid} parent={r.stdout.strip()} caller={by}")
 
 
+def session_above(zid, d):
+    """The session listed above zid in the sidebar (unfolded projects, in their order; To Be Merged last),
+    else the one below: shown when zid closes."""
+    gone, to_merge = set(stopped_projects(d)), d.get("to_merge", {})
+    me = next((s for s in d["sessions"] if s["id"] == zid), None)
+    if not me:
+        return None
+    cwds = list(dict.fromkeys(d["projects"] + [s["cwd"] for s in d["sessions"]]))
+    cwds = [c for c in cwds if c not in to_merge] + [c for c in cwds if c in to_merge]
+    rows = [s for c in cwds if c not in gone and (c == me["cwd"] or c not in d["collapsed"])
+            for s in d["sessions"] if s["cwd"] == c]
+    i = rows.index(me)
+    return (rows[i - 1] if i else rows[1]) if len(rows) > 1 else None
+
+
 def close_session(zid, by="?"):
     log_close(zid, by)
+    wid = session_windows().get(zid)
+    if wid and tmux("display", "-p", "-t", f"{SESSION}:", "#{window_id}") == wid:  # in view: the one above shows
+        above = session_above(zid, load_state())
+        to = above and (session_windows().get(above["id"]) or spawn_window(above))
+        if to:
+            show_window(to)
     for s in load_state()["sessions"]:
         if s["id"] == zid:
             stop_opencode(s)  # its work runs in opencode's server, not in the pane
@@ -1233,7 +1277,7 @@ def iterm_profile():
             "0x62-0x100000-0xb": USER_KEYS[2][0],  # cmd-b
             "0xf700-0x300000-0x7e": USER_KEYS[3][0], "0xf701-0x300000-0x7d": USER_KEYS[4][0],  # cmd-↑, cmd-↓
             "0x54-0x120000-0x11": USER_KEYS[5][0], "0x74-0x120000-0x11": USER_KEYS[5][0],  # cmd-shift-t
-            "0x6b-0x100000-0x28": USER_KEYS[6][0]}  # cmd-k
+            "0x6b-0x100000-0x28": USER_KEYS[6][0], "0x6e-0x100000-0x2d": USER_KEYS[7][0]}  # cmd-k, cmd-n
     for seq, key, _, _ in EDIT_KEYS:  # mac / WebStorm editing keys
         keys.update({k: seq for k in iterm_keys(key)})
     profile = {"Profiles": [{"Name": "zidev", "Guid": "zidev-profile", "Tags": ["zidev"],
@@ -4104,6 +4148,11 @@ def cmd_tab(args):
         toggle_split(pane)
     elif action == "term" and zid:
         new_tab(zid, action)
+    elif action == "new":  # cmd-n: a new session in this project
+        t = find_tab(pane)
+        cwd = session_of(zid).get("cwd") if zid else t and t["project"]
+        if cwd and os.path.isdir(cwd):
+            new_session(cwd)
 
 
 def cmd_tabsync():
@@ -4117,7 +4166,7 @@ def cmd_tabsync():
 
 USER_KEYS = [("\x1b[5;30100~", "close-key"), ("\x1b[5;30101~", "split"), ("\x1b[5;30102~", "sidebar"),
              ("\x1b[5;30103~", "up"), ("\x1b[5;30104~", "down"), ("\x1b[5;30105~", "term"),
-             ("\x1b[5;30098~", "palette")]
+             ("\x1b[5;30098~", "palette"), ("\x1b[5;30097~", "new")]
 ZED_KEYS = {"context": "Terminal && screen == alt",  # tmux (zidev) uses the alternate screen; plain shells don't
             "bindings": {"cmd-w": ["terminal::SendText", USER_KEYS[0][0]],
                          "cmd-t": ["terminal::SendText", USER_KEYS[1][0]],
@@ -4125,7 +4174,8 @@ ZED_KEYS = {"context": "Terminal && screen == alt",  # tmux (zidev) uses the alt
                          "cmd-up": ["terminal::SendText", USER_KEYS[3][0]],
                          "cmd-down": ["terminal::SendText", USER_KEYS[4][0]],
                          "cmd-shift-t": ["terminal::SendText", USER_KEYS[5][0]],
-                         "cmd-k": ["terminal::SendText", USER_KEYS[6][0]]}}
+                         "cmd-k": ["terminal::SendText", USER_KEYS[6][0]],
+                         "cmd-n": ["terminal::SendText", USER_KEYS[7][0]]}}
 # mac / WebStorm keys: in the editor micro's keys (MICRO_BINDINGS); elsewhere what a shell or Claude's
 # prompt knows (word / line moves, delete word / line), copy a selection, find in a viewer
 COPY = "if-shell -F '#{pane_in_mode}' 'send-keys -X copy-selection-and-cancel'"
@@ -4172,6 +4222,7 @@ def install_tmux_hooks():
     tmux("set-hook", "-g", "window-resized",
          "run-shell -C \"if-shell -F -t #{window_id}.0 '##{pane_floating_flag}' "
          "'move-pane -t #{window_id}.0 -X #{window_width} -Y #{window_height}'\"")
+    tmux("set-hook", "-g", "client-resized", f"run-shell -b \"{me} fit\"")  # every window at the view's size
     for hook in ("session-window-changed", "window-pane-changed", "client-session-changed", "client-attached",
                  "client-detached", "client-light-theme", "client-dark-theme"):
         tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}\"")
@@ -4963,7 +5014,7 @@ class Sidebar:
             ("→ / ←", "unfold / fold project or changes; ← on a row: up to its project"),
             ("esc", "drop the pick list"), ("right click", "menu: close, rename, …"), ("wheel", "scrolls the list"),
             ("cmd-b", "hide / show the sidebar"), ("cmd-↑ / ↓", "item above / below"),
-            ("cmd-t", "terminal next to Claude"), ("cmd-shift-t", "new terminal tab"), ("cmd-w", "close tab / session"),
+            ("cmd-t", "terminal next to Claude"), ("cmd-shift-t", "new terminal tab"), ("cmd-n", "new session"), ("cmd-w", "close tab / session"),
             ("ctrl-q", "palette too (terminals without zidev's keys)"), ("", ""), ("", "any key closes this")]
 
     def draw_help(self, h, w):
@@ -5912,8 +5963,8 @@ def cmd_apptest():
     if other:  # a plain click on another session's row in the sidebar (one that shows), twice
         row = lambda: next((i for i, l in enumerate(screen(f"{at()[0]}.0")) if title(other) in l), None)
         probe((8, row()), plain=True)
-        now = at()
-        check("a click on a session row: it shows, typing goes there", now[0] == wins[other] and now[1] == "1")
+        check("a click on a session row: it shows, typing goes there",
+              wait_for(lambda: at()[0] == wins[other] and at()[1] == "1", 1))
         probe((8, row()), plain=True)
         check("a click on it again: the sidebar has the keys", at()[1] == "0")
         tmux("select-window", "-t", start[0])
@@ -5965,9 +6016,21 @@ def cmd_apptest():
     # cmd-w on a session's Claude closes the session (a throwaway one, its window a plain cat)
     zidw = "apptest-cmdw"
     with edit_state() as d:
-        d["sessions"].append({"id": zidw, "cwd": tempfile.gettempdir(), "title": "apptest cmd-w"})
+        d["sessions"].append({"id": zidw, "cwd": os.path.realpath(tempfile.gettempdir()), "title": "apptest cmd-w"})
     ww = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{SESSION}:", "sh -c 'exec cat'")
     tmux("set", "-w", "-t", ww, "@zidev_id", zidw)
+    tmux("select-window", "-t", ww)
+    time.sleep(0.4)
+    # cmd-n there: a new session in its project, shown; closed, the one above (the throwaway) shows again
+    others = {x["id"] for x in load_state()["sessions"]}
+    probe(press="cmd-n")
+    fresh = lambda: [x["id"] for x in load_state()["sessions"] if x["id"] not in others]
+    shown = lambda: tmux("display", "-p", "-t", f"{SESSION}:", "#{window_id}")
+    check("cmd-n: a new session in the project, shown", wait_for(
+        lambda: fresh() and shown() == session_windows().get(fresh()[0]), 5))
+    for zn in fresh():
+        close_session(zn, "apptest")
+    check("close: the session above the closed one shows", wait_for(lambda: shown() == ww, 3))
     tmux("select-window", "-t", ww)
     time.sleep(0.4)
     probe(press="cmd-w")
@@ -7526,6 +7589,30 @@ esac
         check("cmd-w on a session's Claude closes the session",
               wait(lambda: zidw not in wins()) and zidw not in
               [x["id"] for x in read_json(f"{home}/sessions.json", {})["sessions"]])
+        # closing the session in view shows the one above it; cmd-n starts a new one in the project (S42, S43)
+        cur = lambda: t("display", "-p", "-t", "zidev:", "#{window_id}")
+        za = json.loads(z("new", proj5, "--json", "--keep").stdout)["id"]
+        zb = json.loads(z("new", proj5, "--json", "--keep").stdout)["id"]
+        wait(lambda: za in wins() and zb in wins())
+        t("select-window", "-t", wins()[zb])
+        z("close", zb)
+        check("close: the session above the closed one shows", wait(lambda: zb not in wins()) and cur() == wins().get(za))
+        n5 = lambda: [x["id"] for x in read_json(f"{home}/sessions.json", {})["sessions"] if x["cwd"] == os.path.realpath(proj5)]
+        before = n5()
+        z("tab", "new", f"{wins()[za]}.1")
+        zn = next(iter(set(n5()) - set(before)), None) if wait(lambda: len(n5()) > len(before)) else None
+        check("cmd-n: a new session in the project, shown", bool(zn) and wait(lambda: cur() == wins().get(zn)))
+        # S41: windows out of view are kept at the view's size, so none is stretched when it shows
+        t("resize-window", "-t", wins()[za], "-x", "90", "-y", "30")
+        t("set", "-wu", "-t", wins()[za], "window-size")
+        z("fit")
+        size = lambda w: t("display", "-p", "-t", w, "#{window_width}x#{window_height}")
+        check("fit: a window out of view takes the view's size, its sidebar keeps its width",
+              size(wins()[za]) == size(cur()) and
+              t("display", "-p", "-t", f"{wins()[za]}.0", "#{pane_width}") == t("display", "-p", "-t", f"{cur()}.0", "#{pane_width}"))
+        for x in (zn, za):
+            if x:
+                z("close", x)
         # pane loop on (re)start: a cold or idle saved transcript goes to standby, one that was mid-turn resumes (W1000)
         zid9 = json.loads(z("new", proj5, "--json", "--keep", "--env", "ZIDEV_TEST_SAY=3").stdout)["id"]
         wait(lambda: zid9 in wins() and f"--session-id {zid9}" in args())
@@ -7644,10 +7731,10 @@ def main():
         return
     if cmd == "ispath":  # every click in a pane: keep it light
         return cmd_ispath(*args[1:5])
-    if cmd in ("click", "bang", "tab", "tabsync", "html"):  # tmux bindings and hooks
+    if cmd in ("click", "bang", "tab", "tabsync", "html", "fit"):  # tmux bindings and hooks
         try:
             {"click": lambda: cmd_click(*args[1:4]), "bang": lambda: cmd_bang(*args[1:5]), "tab": lambda: cmd_tab(args[1:]),
-             "tabsync": cmd_tabsync, "html": lambda: cmd_html(*args[1:5])}[cmd]()
+             "tabsync": cmd_tabsync, "html": lambda: cmd_html(*args[1:5]), "fit": fit_windows}[cmd]()
         except Exception:
             log(f"{cmd}: {traceback.format_exc()}")
         return

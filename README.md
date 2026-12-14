@@ -79,6 +79,7 @@ Cursor and scroll are the same in every window (`~/.zidev/view.json`): switching
 | `cmd-↑` / `cmd-↓` | item above / below in the project: Claude, terminals, files (not the changes tab) |
 | `cmd-t` | terminal next to Claude (again: away) |
 | `cmd-shift-t` | new terminal tab under the project |
+| `cmd-n` | new session in the project |
 | `cmd-w` | close the tab or preview; on Claude (or the sidebar): close the session |
 | `esc` | closes preview, viewer, changes, commands, editor (no `q` anywhere) |
 | `ctrl-q` | menu (again: sidebar ⇄ tab) |
