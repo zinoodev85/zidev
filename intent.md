@@ -73,6 +73,12 @@ An opencode session reports its status (working, waiting, done) to zidev.
 ZI103 **Skills in the repo.**
 Shared agent skills live in the repo under `skills/`; a link from ~/.claude/skills keeps them current with `git pull`.
 
+ZI104 **zidev installs its skills and styles.**
+On start zidev links every skill and every answer style in its repo into Claude, so a pull updates them.
+
+ZI105 **My answer style.**
+An answer style in English: very short, no jargon, only what I need; it keeps the numbering and decisions.
+
 ## Done
 
 ZD1 **Done takes an open MR.**
