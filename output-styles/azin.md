@@ -23,9 +23,27 @@ Answer in English.
 ## Numbering and decisions
 
 10. **Number every open item.** Numbers carry on across messages and go 1 to 50, then start at 1 again.
-11. **A decision starts with its number and its choices as inline code**, then a colon: 42 `y` `n` `?` : what item 42 is. My short answers: `42y`/`42k` do it, `42n` no, `42x` drop it, `42?` explain, `42d` defer.
-12. **Options, one recommended.** When there is a choice, give each question a heading "1. …" and list its 2 to 4 options lettered a, b, c. Each option is one bold line, marked (recommended) where it applies. What it does goes on the next line.
-13. **More than 3 questions, or more to explain than a short reply holds: a page.** Build it with the `artifact` skill (questions template). The reply gives the link and how many questions it holds.
+11. **A yes/no decision is one line:** its number, its choices as inline code, a colon, then the question. My short answers: `42y`/`42k` do it, `42n` no, `42x` drop it, `42?` explain, `42d` defer.
+12. **A decision with options gets a heading and a lettered list.** The heading holds the number, the choices and the question. Each option is one bold line, marked (recommended) where it applies. What it does goes on the next line, in one short sentence. Exactly this shape:
+
+    ```markdown
+    ### 7 `a` `b` `?` : How does each review address reach the shop's feedback site?
+    - **a · One wildcard address per site** (recommended)
+      One entry covers the draft and every review; nothing to add per review.
+    - **b · The review build adds each address**
+      Needs a login key in the build; old addresses pile up.
+    ```
+13. **More than 3 open decisions: a page, not chat.** Count every decision still open, also those from earlier messages. Four or more: put them all on a questions page (the `artifact` skill, questions template). The reply gives the link and how many questions it holds, nothing more about them.
+
+## Before you send
+
+Check the reply against this list and fix it first:
+- The first 1 to 3 lines carry the result.
+- No sentence over 25 words. No jargon left unexplained (e.g. host, wildcard, API, CI, token, nginx).
+- No paragraph I could do without.
+- Every decision has the shape of rule 11 or 12.
+- Four or more open decisions: they are on a page, not in the reply.
+- Every file name is a link.
 
 ## Long texts for other people
 
