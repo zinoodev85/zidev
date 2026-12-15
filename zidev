@@ -76,6 +76,7 @@ STATUS_DIR = f"{HOME}/status"
 SEEN_DIR = f"{HOME}/seen"
 CONFIG = f"{HOME}/config.json"
 VIEW = f"{HOME}/view.json"  # the sidebar's cursor and scroll, the same in every window
+PARKED = f"{HOME}/parked"  # exists while a sidebar may be parked: only then a switch runs sidebar-wake (no python start otherwise)
 SWITCHED = f"{HOME}/switched"  # touched by tmux hooks when a window, pane or client changes: wakes the sidebars
 HOOK_SETTINGS = f"{HOME}/claude-settings.json"
 STATUS_PAGES = f"{HOME}/status-pages"  # ZL8: per session: its status page, its helper's Claude id, the run lock
@@ -4792,6 +4793,9 @@ COPY = "if-shell -F '#{pane_in_mode}' 'send-keys -X copy-selection-and-cancel'"
 EDIT_KEYS = [(key, micro, other) for key, micro, other in (
     ("cmd-x", "C-x", COPY), ("cmd-c", "C-c", COPY),
     ("cmd-f", "C-f", "if-shell -F '#{m:*|#{@zidev_side}|*,|file|git|}' 'send-keys /'"),
+    if not tmux("list-panes", "-a", "-f", "#{@zidev_parked}", "-F", "#{pane_id}"):  # none left parked: switches skip this
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(PARKED)
     ("cmd-s", "C-s", f"run-shell -b \"{shlex.join(self_argv('tab', 'sidebar'))}\""),  # ZI32: else the sidebar
     ("cmd-a", "C-a", ""), ("cmd-z", "C-z", ""), ("cmd-shift-z", "C-y", ""),
     # micro reads no modified arrows from tmux (it types "1;3D"): alt-letters, bound in MICRO_BINDINGS
@@ -4830,7 +4834,9 @@ def install_tmux_hooks():
     # ZI108: zidev.app lays its pages over their panes again when the layout, the window or the active pane change
     tell = f"{shlex.quote(TELL_APP)} -p zidev.layout"
     tmux("set-hook", "-g", "window-layout-changed", f"run-shell -b \"{tell}\"")
-    tmux("set-hook", "-g", "pane-exited", f"run-shell -b \"{me} tabsync\"")
+    tmux("set-hook", "-g", "pane-exited", f"run-shell -b \": > {shlex.quote(SWITCHED)}; {me} tabsync\"")
+    for hook in ("window-linked", "window-unlinked"):  # a new / closed session: the sidebars look at once, not at their next poll
+        tmux("set-hook", "-g", hook, f"run-shell -b \": > {shlex.quote(SWITCHED)}\"")
     # ZI32: a hidden sidebar floats just past its window's corner; a resized window would show it: away again
     tmux("set-hook", "-g", "window-resized",
          "run-shell -C \"if-shell -F -t #{window_id}.0 '##{pane_floating_flag}' "
@@ -4838,7 +4844,7 @@ def install_tmux_hooks():
     tmux("set-hook", "-g", "client-resized", f"run-shell -b \"{me} fit\"")  # every window at the view's size
     for hook in ("session-window-changed", "window-pane-changed", "client-session-changed", "client-attached",
                  "client-detached", "client-light-theme", "client-dark-theme"):
-        tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}; {tell}; {me} sidebar-wake\"")
+        tmux("set-hook", "-g", hook, f"run-shell -b \": > {shlex.quote(SWITCHED)}; {tell}; [ -e {shlex.quote(PARKED)} ] && {me} sidebar-wake; :\"")
     tmux("bind", "-n", "C-q", *palette_popup("#{pane_id}"))  # the palette where cmd-k does not reach zidev
     # keys Zed sends for cmd-w / cmd-t while a terminal shows zidev (see ZED_KEYS)
     for n, (seq, action) in enumerate(USER_KEYS):
@@ -6413,6 +6419,7 @@ class Sidebar:
             self.visible = self.focused = False
             self.load(snap)
             self.adopt_view()
+        open(PARKED, "a").close()
             if not self.asks():  # ZI96: drawn so, a switch here shows the bar on what is shown at once
                 self.select_shown()
             self.maybe_standby()
@@ -6438,8 +6445,8 @@ class Sidebar:
 
 TICK_MS = 250  # keys, mouse and the spinner
 HIDDEN_TICK_MS = 1000  # hidden (ZI95): no spinner to turn; keys still come at once, a switch is seen within it
-SHOWN_S = 1    # the shown sidebar asks tmux this often (status, tabs, focus)
-HIDDEN_S = 15  # a hidden one this often; a switch to it wakes it at once (SWITCHED)
+SHOWN_S = 3    # the shown sidebar asks tmux this often (status, tabs, focus)
+HIDDEN_S = 120  # a hidden one this often; a switch to it wakes it at once (SWITCHED)
 
 
 def mtime(path):
