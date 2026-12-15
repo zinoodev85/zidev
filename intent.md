@@ -141,7 +141,7 @@ ZL12 **Answers on the status page reach the session.**
 Submit on the status page sends the answers to the session's Claude; nothing to copy and paste.
 
 ZL13 **Status page is fast.**
-The status page is made and updated fast.
+The status page is made and updated fast; its helper runs on Haiku.
 
 ## Sidebar
 
