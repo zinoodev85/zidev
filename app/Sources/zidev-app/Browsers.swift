@@ -171,6 +171,30 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         return nil
     }
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    /// a page that does not open says why, on the page and in zidev's log (`zidev logs`), instead of staying white
+    func failed(_ error: Error) {
+        let failure = error as NSError
+        guard failure.code != NSURLErrorCancelled else { return }  // another page was asked for meanwhile
+        let why = "\(failure.localizedDescription) (\(failure.domain) \(failure.code))"
+        let shown = why.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        web.loadHTMLString("<body style='font: 15px -apple-system, sans-serif; padding: 2em; color: #666'>"
+                           + "<p>This page did not open: \(shown)</p></body>", baseURL: nil)
+        let line = "\(Date()) zidev.app: \(address) did not open: \(why)\n"
+        if let log = FileHandle(forWritingAtPath: NSHomeDirectory() + "/.zidev/zidev.log") {
+            log.seekToEndOfFile()
+            log.write(Data(line.utf8))
+            log.closeFile()
+        }
+    }
+
     /// ZL10: a page of this Mac's puma-dev (artifacts.local.de) opens even where macOS does not trust puma-dev
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
