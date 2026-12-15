@@ -2225,6 +2225,62 @@ def last_used(zid, st):
     return max(times)
 
 
+NOTE_ID = re.compile(r"<tool-use-id>([^<\\]+)</tool-use-id>")
+BG_TAIL = 2 * 1024 * 1024  # ZI104: how much of a transcript's end is read for open helpers
+
+
+def open_background(transcript):
+    """ZI104: how many background tasks (an Agent or a Bash call in the background) the session started that
+    have no task-notification yet, from its transcript's end. Fails open: 0."""
+    try:
+        size = os.path.getsize(transcript)
+        with open(transcript, "rb") as f:
+            f.seek(max(0, size - BG_TAIL))
+            tail = f.read().decode(errors="replace")
+        lines = tail.splitlines()[1:] if size > BG_TAIL else tail.splitlines()
+        started, agents, done = set(), set(), set()
+        for line in lines:
+            if "<task-notification>" in line:
+                done.update(NOTE_ID.findall(line.replace('\\"', '"')))
+            if '"tool_use"' not in line and '"tool_result"' not in line:
+                continue
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                r = json.loads(line)
+                c = (r.get("message") or {}).get("content")
+                if not isinstance(c, list):
+                    continue
+                for b in c:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "tool_use" and (b.get("input") or {}).get("run_in_background"):
+                        started.add(b["id"])
+                    elif b.get("type") == "tool_use" and b.get("name") in ("Agent", "Task"):
+                        agents.add(b["id"])
+                    elif b.get("type") == "tool_result" and b.get("tool_use_id") in agents \
+                            and "Async agent launched" in json.dumps(b.get("content")):
+                        started.add(b["tool_use_id"])
+        return len(started - done)
+    except Exception:
+        return 0
+
+
+def quiet_since(transcript):
+    """ZI104: when the transcript or its subagents' files were last written (0 when unknown)."""
+    times = []
+    with contextlib.suppress(OSError, TypeError):
+        times.append(os.path.getmtime(transcript))
+        sub = transcript[:-6] + "/subagents" if transcript.endswith(".jsonl") else ""
+        with contextlib.suppress(OSError):
+            times.append(os.path.getmtime(sub))
+            times += [e.stat().st_mtime for e in os.scandir(sub)]
+    return max(times, default=0)
+
+
+def stuck_after():
+    """Seconds of silence before a session with open helpers is stuck (config "stuck_min", default 15)."""
+    return float(read_json(CONFIG, {}).get("stuck_min", 15)) * 60
+
+
 def loop_pending(transcript, now=None):
     """A /loop wakeup or a cron job that the session would lose when Claude stops, from its transcript's end."""
     now = now or time.time()
@@ -2287,6 +2343,8 @@ def standby_reason(zid, st, pane_pid, now=None):
         return st["state"]
     if st.get("state") in ("standby", "exited"):
         return "not running"
+    if st.get("bg", 0) > 0:
+        return "helpers open"
     if now - last_used(zid, st) < after:
         return "used lately"
     if loop_pending(st.get("transcript")):
@@ -4432,6 +4490,9 @@ def cmd_hook():
             state, detail = "waiting", msg
     elif name == "Stop":
         state = "done"
+        st0 = read_json(f"{STATUS_DIR}/{zid}.json", {})
+        st0["bg"] = open_background(ev.get("transcript_path") or st0.get("transcript"))  # ZI104
+        write_json(f"{STATUS_DIR}/{zid}.json", st0)
     elif name == "StopFailure":
         state, detail = "error", str(ev.get("error") or ev.get("message") or "failed")
     elif name == "SessionEnd":
@@ -4439,6 +4500,8 @@ def cmd_hook():
 
     path = f"{STATUS_DIR}/{zid}.json"
     st = read_json(path, {})
+    if name in ("UserPromptSubmit", "PreToolUse") and st.get("bg"):  # ZI104: a turn runs again; recount
+        st["bg"] = 0 if name == "UserPromptSubmit" else open_background(ev.get("transcript_path") or st.get("transcript"))
     if ev.get("session_id"):
         st["claude_id"] = ev["session_id"]  # changes on /clear; resume must follow it
     if ev.get("transcript_path"):  # Claude's names for the session are in there
@@ -4687,6 +4750,7 @@ class Sidebar:
         self.term_seen = {}  # pane -> (its last rows, since when): a script that stopped on a question
         self.waits = set()   # panes of terminal tabs that wait for you
         self.standby_checked = time.time()  # ZI94: when it last looked whether its session may go to standby
+        self.bg_checked = {}  # ZI104: when a done session's open helpers were last recounted
         self.woken = 0.0     # when it last woke its session from standby
         self.menu = None     # the row right-clicked: its menu's action is for it (ZI96: the bar stays)
         self.to_shown = False  # a click: then the bar is on what the window shows (ZI96)
@@ -4868,6 +4932,26 @@ class Sidebar:
     def current(self):
         return self.items[self.cursor] if self.items else (None, None)
 
+    def recount_bg(self, zid, st):
+        """ZI104: a task-notification may arrive without a turn: recount, at most once a minute, when the
+        transcript is newer than the Stop."""
+        now = time.time()
+        if now - self.bg_checked.get(zid, 0) < 60:
+            return st
+        self.bg_checked[zid] = now
+        try:
+            if os.path.getmtime(st.get("transcript") or "") > st.get("since", 0):
+                st["bg"] = open_background(st["transcript"])
+                self.status[zid] = st
+                path = f"{STATUS_DIR}/{zid}.json"
+                disk = read_json(path, {})
+                if disk.get("state") == "done":
+                    disk["bg"] = st["bg"]
+                    write_json(path, disk)
+        except OSError:
+            pass
+        return st
+
     def state_of(self, s):
         """(state, needs attention) of a session."""
         st = self.status.get(s["id"], {})
@@ -4876,6 +4960,13 @@ class Sidebar:
             state = st.get("was", "done")
         if s["id"] not in self.windows:
             state = "stopped"
+        if state == "done" and st.get("bg", 0) > 0 and s["id"] in self.windows:  # ZI104
+            st = self.recount_bg(s["id"], st)
+            if st.get("bg", 0) > 0:
+                quiet = quiet_since(st.get("transcript"))
+                if quiet and time.time() - quiet >= stuck_after():
+                    return "stuck", True
+                return "helpers", False
         unseen = st.get("since", 0) > seen_at(s["id"]) and s["id"] != self.my_id
         return state, state == "waiting" or (state in ("done", "error") and unseen)
 
@@ -5074,8 +5165,10 @@ class Sidebar:
         glyph, color, label = {
             "working": (SPIN[self.frame % len(SPIN)], c(4), age(st.get("since"))),
             "waiting": ("●", c(3) | curses.A_BOLD, "needs you"),
-            "done": ("●" if attention else "○", c(2) if attention else curses.A_DIM,
+            "done": ("✓", c(2) if attention else curses.A_DIM,
                      "done" if attention else age(st.get("since"))),
+            "helpers": ("◌", c(4), "helpers"),
+            "stuck": ("!", c(1) | curses.A_BOLD, f"stuck {age(quiet_since(st.get('transcript')))}"),
             "error": ("✗", c(1), "error"),
             "exited": ("■", curses.A_DIM, "exited"),
             "stopped": ("–", curses.A_DIM, "stopped"),
@@ -7085,6 +7178,32 @@ def cmd_selftest():
         with open(loop, "a") as f:
             f.write(use("CronDelete", {"id": "1"}) + "\n")
         check("standby: not while a /loop wakeup or a cron job is pending", pending and cron and not loop_pending(loop))
+
+        # ZI104: done with helpers still open is not done
+        tr = f"{root}/bg.jsonl"
+        row = lambda t, c, extra="": json.dumps({"type": t, "timestamp": stamp, "message": {"content": c}, **({"x": extra} if extra else {})})
+        launch = [row("assistant", [{"type": "tool_use", "id": "toolu_A", "name": "Agent", "input": {"prompt": "x"}}]),
+                  row("user", [{"type": "tool_result", "tool_use_id": "toolu_A", "content": "Async agent launched"}]),
+                  row("assistant", [{"type": "tool_use", "id": "toolu_B", "name": "Bash", "input": {"run_in_background": True}}])]
+        with open(tr, "w") as f:
+            f.write("\n".join(launch) + "\n")
+        zb = ids()[1]
+        z("hook", stdin=json.dumps({"hook_event_name": "Stop", "transcript_path": tr}), extra={"ZIDEV_ID": zb})
+        check("ZI104: done with a background agent open: helpers", status(zb).get("state") == "done" and status(zb).get("bg") == 2
+              and json.loads(z("list", "--json").stdout)[1]["status"]["bg"] == 2)
+        old = time.time() - 16 * 60
+        os.utime(tr, (old, old))
+        check("ZI104: helpers quiet 15 min: stuck, counted in need you",
+              time.time() - quiet_since(tr) >= stuck_after() and stuck_after() == 900)
+        with open(tr, "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "<task-notification><tool-use-id>toolu_A</tool-use-id></task-notification>"}}) + "\n")
+        check("ZI104: its task-notification row arrives: bg recounted", open_background(tr) == 1)
+        with open(tr, "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "<task-notification><tool-use-id>toolu_B</tool-use-id></task-notification>"}}) + "\n")
+        z("hook", stdin=json.dumps({"hook_event_name": "Stop", "transcript_path": tr}), extra={"ZIDEV_ID": zb})
+        check("ZI104: done, no helpers: ✓ done", status(zb).get("state") == "done" and status(zb).get("bg") == 0)
+        check("ZI104: no standby while helpers are open",
+              standby_reason("x", {"state": "done", "bg": 1}, tree.pid, now=time.time() + 10 ** 6) == "helpers open")
 
         z("hook", stdin=json.dumps({"hook_event_name": "SessionEnd"}), extra={"ZIDEV_ID": ids()[1]})
         t("kill-window", "-t", wins()[ids()[1]])

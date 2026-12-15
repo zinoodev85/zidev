@@ -127,6 +127,9 @@ The sidebar's gray bar is on what the window shows. Only ↑ ↓ move it away, w
 ZI12 **Shows when I am needed.**
 When a human is needed (by Claude or a script), the sidebar shows it.
 
+ZI104 **Finished or stuck at a glance.**
+"This happens often, that just nothing happens in the session. 1- it shouldn't. 2- I need a clear sign to see if a session has finished." The sidebar tells a finished session from one that still waits on its helpers and from one that is stuck.
+
 ZI13 **Few keys.**
 The sidebar has few keys: ↑ ↓ move, ⏎ opens, ← → fold / unfold, esc. Everything else: cmd-k or the right-click menu.
 
