@@ -4764,6 +4764,9 @@ def cmd_sidebar_wake():
                       "-F", "#{pane_id}") or "").split():
         tmux("set", "-p", "-u", "-t", pane, "@zidev_parked")
         tmux("respawn-pane", "-k", "-t", pane, self_cmd("sidebar"))
+    if not tmux("list-panes", "-a", "-f", "#{@zidev_parked}", "-F", "#{pane_id}"):  # none left parked: switches skip this
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(PARKED)
 
 
 def cmd_tabsync():
@@ -4793,9 +4796,6 @@ COPY = "if-shell -F '#{pane_in_mode}' 'send-keys -X copy-selection-and-cancel'"
 EDIT_KEYS = [(key, micro, other) for key, micro, other in (
     ("cmd-x", "C-x", COPY), ("cmd-c", "C-c", COPY),
     ("cmd-f", "C-f", "if-shell -F '#{m:*|#{@zidev_side}|*,|file|git|}' 'send-keys /'"),
-    if not tmux("list-panes", "-a", "-f", "#{@zidev_parked}", "-F", "#{pane_id}"):  # none left parked: switches skip this
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(PARKED)
     ("cmd-s", "C-s", f"run-shell -b \"{shlex.join(self_argv('tab', 'sidebar'))}\""),  # ZI32: else the sidebar
     ("cmd-a", "C-a", ""), ("cmd-z", "C-z", ""), ("cmd-shift-z", "C-y", ""),
     # micro reads no modified arrows from tmux (it types "1;3D"): alt-letters, bound in MICRO_BINDINGS
@@ -6390,6 +6390,7 @@ class Sidebar:
         if (not self.my_id or self.status.get(self.my_id, {}).get("state") != "standby"
                 or time.time() - self.hidden_at < float(read_json(CONFIG, {}).get("sidebar_park_s", 120))):
             return
+        open(PARKED, "a").close()
         tmux("set", "-p", "-t", self.pane, "@zidev_parked", "1")
         # the parked pane asks for a wake itself first: a window shown meanwhile does not stay without a sidebar
         tmux("respawn-pane", "-k", "-t", self.pane, f"{shlex.join(self_argv('sidebar-wake'))}; exec sleep 2147483647")
@@ -6419,7 +6420,6 @@ class Sidebar:
             self.visible = self.focused = False
             self.load(snap)
             self.adopt_view()
-        open(PARKED, "a").close()
             if not self.asks():  # ZI96: drawn so, a switch here shows the bar on what is shown at once
                 self.select_shown()
             self.maybe_standby()
