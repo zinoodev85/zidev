@@ -23,6 +23,10 @@ ST=.build/checkouts/SwiftTerm
 if ! grep -q FrameCap $ST/Sources/SwiftTerm/Apple/FrameDriver.swift; then
   chmod u+w $ST/Sources/SwiftTerm/Apple/FrameDriver.swift && patch -p1 -d $ST < swiftterm-framecap.patch
 fi
+# ZI107 chat colors: SwiftTerm has no hook to color text by its style; a small patch too
+if ! grep -q StyleColors $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift; then
+  chmod u+w $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift && patch -p1 -d $ST < swiftterm-stylecolors.patch
+fi
 swift build -c release --disable-sandbox  # no nested sandbox: brew builds in one
 rm -rf build/zidev.app
 mkdir -p build/zidev.app/Contents/MacOS build/zidev.app/Contents/Resources

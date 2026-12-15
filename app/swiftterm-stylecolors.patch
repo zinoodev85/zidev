@@ -1,0 +1,62 @@
+diff --git a/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift b/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift
+index efcecfc2..8e1b4015 100644
+--- a/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift
++++ b/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift
+@@ -26,6 +26,36 @@ import AppKit
+ import UIKit
+ #endif
+ 
++/// zidev (ZI107): colors by text style, like a markdown viewer. Only text with no color and no
++/// background of its own gets them. Set before installColors, which redraws with them.
++public enum StyleColors {
++    #if os(macOS)
++    public typealias Color = NSColor
++    #else
++    public typealias Color = UIColor
++    #endif
++    /// bold and underlined (a top heading)
++    nonisolated(unsafe) public static var heading: Color?
++    nonisolated(unsafe) public static var bold: Color?
++    nonisolated(unsafe) public static var italic: Color?
++    /// text in one of codeSources (24-bit 0xRRGGBB) is drawn in code instead
++    nonisolated(unsafe) public static var code: Color?
++    nonisolated(unsafe) public static var codeSources: Set<UInt32> = []
++
++    static func color(for style: CharacterStyle) -> Color? {
++        if style.contains(.bold) && style.contains(.underline) {
++            return heading ?? bold
++        }
++        if style.contains(.bold) {
++            return bold
++        }
++        if style.contains(.italic) {
++            return italic
++        }
++        return nil
++    }
++}
++
+ /// One attribute dictionary in both Swift and Foundation form.
+ ///
+ /// The renderer reads the Swift dictionary when it applies transient changes.
+@@ -249,6 +279,10 @@ final class SnapshotTextBuilder {
+ 
+         var foregroundColor = mapColor(color: foreground, isFg: true,
+                                        isBold: isBold, context: context)
++        if attribute.fg == .defaultColor, attribute.bg == .defaultColor, !flags.contains(.inverse),
++           let styled = StyleColors.color(for: flags) {
++            foregroundColor = styled
++        }
+         let backgroundColor = mapColor(color: background, isFg: false,
+                                        isBold: false, context: context)
+         if flags.contains(.dim) {
+@@ -304,6 +338,9 @@ final class SnapshotTextBuilder {
+         }
+ 
+         let key = UInt32(red) << 16 | UInt32(green) << 8 | UInt32(blue)
++        if isFg, let code = StyleColors.code, StyleColors.codeSources.contains(key) {
++            return code
++        }
+         if let cached = trueColorCache[key] {
+             return cached
+         }

@@ -113,6 +113,7 @@ zidev.app, through its probe) · **hand** = no automatic check yet: try it, then
 | A10 | zidev.app starts at login: registered once, when it runs from Applications (`zidev app`); switched off in System Settings, it stays off. | hand |
 | A11 | zidev.app keeps running without its window (ZI79): the close button hides the window, zidev stays in it. zidev ending (detached, `zidev kill`) hides it; zidev starts again when the window shows (Dock, cmd-cmd). Only Quit ends the app; `zidev app` quits the running one, then opens the new one. | app: "the close button hides the window, the app keeps running", "shown again (Dock, cmd-cmd): zidev still in it" · hand: zidev ending |
 | A12 | ZI83: Input Monitoring not allowed at start: never asked → macOS asks; switched off, or allowed for an older build (Settings shows it on, macOS no longer counts it) → the app says so, Open Settings opens that setting. Allowed later, the tap starts without a restart (A3). | hand |
+| A13 | ZI107: zidev.app draws text that has no color or background of its own like the markdown viewer (glow, dracula): bold orange, bold and underlined (Claude's top heading) purple, italic yellow; Claude's inline code (its "permission" color) green. Light mode: darker shades of the same. Claude marks its other headings only as bold: they are orange. The sidebar sets a color on its bold text, so it stays as it was. A small patch to SwiftTerm (`app/swiftterm-stylecolors.patch`, applied by `app/build.sh`). | hand |
 
 ## Sessions
 

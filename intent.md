@@ -373,3 +373,6 @@ zidev.app keeps running when its window closes or zidev ends, so the clipboard a
 
 ZI83 **Says when a permission is missing.**
 When macOS does not allow what shift-shift / cmd-cmd need, the app says so and opens that setting.
+
+ZI107 **Chat colors like the markdown viewer.**
+In zidev.app, Claude's bold text is orange, italic yellow, inline code green, as in the markdown viewer.

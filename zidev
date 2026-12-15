@@ -4725,6 +4725,8 @@ class Sidebar:
         if attr & curses.A_REVERSE and self.theme:  # the selected row: a quiet gray bar, colors kept
             pair = (SEL_PAIR if self.focused else 2 * SEL_PAIR) + curses.pair_number(attr)
             attr = attr & ~(curses.A_REVERSE | curses.A_COLOR) | curses.color_pair(pair)
+        elif attr & curses.A_BOLD and not curses.pair_number(attr) and self.theme:
+            attr |= curses.color_pair(BOLD_PAIR)
         if 0 <= y < h and x < w:
             with contextlib.suppress(curses.error):
                 self.scr.addnstr(y, x, text, w - x, attr)
@@ -5417,6 +5419,7 @@ class Sidebar:
                                    curses.COLOR_CYAN, curses.COLOR_MAGENTA)):
             for k, bar in enumerate(bars, 1):
                 curses.init_pair(k * SEL_PAIR + n, color, bar)
+        curses.init_pair(BOLD_PAIR, BOLD_TEXT.get(theme, BOLD_TEXT["dark"]), -1)
         tmux("set", "-g", "pane-border-style", f"fg=colour{BORDERS.get(theme, BORDERS['dark'])}")
         tmux("set", "-g", "pane-active-border-style", f"fg=colour{BORDERS.get(theme, BORDERS['dark'])}")
 
@@ -5570,6 +5573,8 @@ def mtime(path):
 
 
 SEL_PAIR = 10  # color pairs 10-15: on the selection bar, 20-25: on it while the focus is elsewhere
+BOLD_PAIR = 30  # bold text in the theme's text color, set, so zidev.app keeps it out of ZI107's bold color
+BOLD_TEXT = {"dark": 255, "light": 233}
 SEL_BARS = {"dark": (238, 236), "light": (252, 254)}  # 256-color grays: the same in every theme
 BORDERS = {"dark": 237, "light": 252}
 

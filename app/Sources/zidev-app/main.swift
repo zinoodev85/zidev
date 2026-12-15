@@ -402,13 +402,20 @@ func termColor(_ hex: UInt32) -> SwiftTerm.Color {
 /// the colors of zidev's iTerm profile, so zidev looks the same in its app
 struct Theme {
     let bg: UInt32, fg: UInt32, cursor: UInt32, selection: UInt32, ansi: [UInt32]
+    /// ZI107: like the markdown viewer (glow, dracula): heading, bold, italic, inline code
+    let heading: UInt32, bold: UInt32, italic: UInt32, code: UInt32
     static let dark = Theme(bg: 0x010c18, fg: 0xecdef4, cursor: 0x38ff9d, selection: 0x1d3a4f, ansi: [
         0x0b3b61, 0xff3a3a, 0x52ffd0, 0xfff383, 0x1376f9, 0xc792ea, 0xff5ed4, 0x16fda2,
-        0x63686d, 0xff54b0, 0x74ffd8, 0xfcf5ae, 0x388eff, 0xae81ff, 0xff6ad7, 0x60fbbf])
+        0x63686d, 0xff54b0, 0x74ffd8, 0xfcf5ae, 0x388eff, 0xae81ff, 0xff6ad7, 0x60fbbf],
+        heading: 0xbd93f9, bold: 0xffb86c, italic: 0xf1fa8c, code: 0x50fa7b)
     static let light = Theme(bg: 0xfafafa, fg: 0x101010, cursor: 0x000000, selection: 0xb3d7ff, ansi: [
         0x14191e, 0xb43c2a, 0x00c200, 0xc7c400, 0x2744c7, 0xc040be, 0x00c5c7, 0xc7c7c7,
-        0x686868, 0xdd7975, 0x58e790, 0xece100, 0xa7abf2, 0xe17ee1, 0x60fdff, 0xffffff])
+        0x686868, 0xdd7975, 0x58e790, 0xece100, 0xa7abf2, 0xe17ee1, 0x60fdff, 0xffffff],
+        heading: 0x7a3fd1, bold: 0xb35c00, italic: 0x8a7a00, code: 0x1a8a45)
 }
+
+/// The colors Claude shows inline code in (its themes' "permission" color), drawn as Theme.code
+let claudeCodeColors: Set<UInt32> = [0x3366ff, 0x5769f7, 0x5769ff, 0xb1b9f9]
 
 /// ZI95: does a window draw? Not while minimized or with no part of it visible.
 func windowDraws(visible: Bool, miniaturized: Bool) -> Bool { visible && !miniaturized }
@@ -844,6 +851,11 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
     func paint() {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let t = dark ? Theme.dark : Theme.light
+        StyleColors.heading = color(t.heading)  // before installColors: it redraws with them
+        StyleColors.bold = color(t.bold)
+        StyleColors.italic = color(t.italic)
+        StyleColors.code = color(t.code)
+        StyleColors.codeSources = claudeCodeColors
         for view in [term, paletteTerm].compactMap({ $0 }) {
             view.installColors(t.ansi.map(termColor))
             view.nativeBackgroundColor = color(t.bg)
