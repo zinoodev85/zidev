@@ -41,6 +41,7 @@ import contextlib
 import curses
 import fcntl
 import glob
+import http.server
 import json
 import os
 import plistlib
@@ -49,6 +50,8 @@ import resource
 import shlex
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -76,11 +79,15 @@ VIEW = f"{HOME}/view.json"  # the sidebar's cursor and scroll, the same in every
 SWITCHED = f"{HOME}/switched"  # touched by tmux hooks when a window, pane or client changes: wakes the sidebars
 HOOK_SETTINGS = f"{HOME}/claude-settings.json"
 STATUS_PAGES = f"{HOME}/status-pages"  # ZL8: per session: its status page, its helper's Claude id, the run lock
+ARTIFACTS = f"{HOME}/artifacts"  # ZL14: what https://artifacts.local.de/ serves: <slug>/index.html, …
+ARTIFACTS_HOST = "artifacts.local.de"
+ARTIFACTS_PORT = int(os.environ.get("ZIDEV_ARTIFACTS_PORT", 443))
+TLS = f"{HOME}/tls"  # ZL14: zidev's own certificate authority (ca.pem) and the server's certificate it signed
 LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.35"
+VERSION = "0.1.36"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -1138,6 +1145,7 @@ def ensure_server():
     else:
         tmux("source-file", TMUX_CONF)
     install_tmux_hooks()
+    ensure_artifacts_server()
     wins = session_windows()
     d = load_state()
     for s in d["sessions"]:
@@ -1379,8 +1387,114 @@ def status_slug(zid):
 
 
 def status_url(zid):
-    """ZL7: where a session's status page is published (publish-artifact --local, through puma-dev)."""
-    return f"https://artifacts.local.de/{status_slug(zid)}/"
+    """ZL7: where a session's status page is published (zidev's own artifacts server, ZL14)."""
+    return f"https://{ARTIFACTS_HOST}/{status_slug(zid)}/"
+
+
+# ── artifacts server (ZL14) ────────────────────────────────────────────────
+# https://artifacts.local.de/<slug>/ is ~/.zidev/artifacts/<slug>/, served by zidev itself (zidev artifacts-serve,
+# started with the tmux server and before a page is published). The name points at this Mac through /etc/hosts
+# (zidev doctor says how); the certificate is signed by zidev's own authority, which zidev.app trusts.
+# macOS lets a user's process take port 443 only on every address, so the server answers this Mac alone.
+
+def tls_files():
+    """zidev's certificate authority and the server's certificate for ARTIFACTS_HOST, made with openssl once,
+    and again a month before the server's runs out (macOS takes at most 825 days)."""
+    os.makedirs(TLS, exist_ok=True)
+    ca, cert, key = f"{TLS}/ca.pem", f"{TLS}/cert.pem", f"{TLS}/key.pem"
+    ssl_ = lambda *a: subprocess.run(["/usr/bin/openssl", *a], capture_output=True, check=True)
+    if not os.path.exists(ca):
+        ssl_("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=zidev local artifacts",
+             "-keyout", f"{TLS}/ca-key.pem", "-out", ca, "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    fresh = os.path.exists(cert) and subprocess.run(["/usr/bin/openssl", "x509", "-checkend", str(30 * 86400),
+                                                     "-noout", "-in", cert], capture_output=True).returncode == 0
+    if not fresh:
+        with open(f"{TLS}/ext.cnf", "w") as f:
+            f.write(f"subjectAltName=DNS:{ARTIFACTS_HOST}\nextendedKeyUsage=serverAuth\n"
+                    "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n")
+        ssl_("req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={ARTIFACTS_HOST}", "-keyout", key,
+             "-out", f"{TLS}/cert.csr")
+        ssl_("x509", "-req", "-in", f"{TLS}/cert.csr", "-CA", ca, "-CAkey", f"{TLS}/ca-key.pem", "-CAcreateserial",
+             "-days", "800", "-sha256", "-extfile", f"{TLS}/ext.cnf", "-out", cert)
+    return ca, cert, key
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def artifacts_up():
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", ARTIFACTS_PORT), timeout=0.5):
+        return True
+    return False
+
+
+def ensure_artifacts_server():
+    """ZL14: the artifacts server runs (one per port; a second one finds the port taken and ends)."""
+    if artifacts_up():
+        return
+    os.makedirs(ARTIFACTS, exist_ok=True)
+    for page in glob.glob(f"{STATUS_PAGES}/*/index.html"):  # status pages made before zidev served them
+        served = f"{ARTIFACTS}/{status_slug(os.path.basename(os.path.dirname(page)))}/index.html"
+        if not os.path.exists(served):
+            os.makedirs(os.path.dirname(served), exist_ok=True)
+            shutil.copyfile(page, served)
+    subprocess.Popen(self_argv("artifacts-serve"), start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + 5
+    while time.time() < end and not artifacts_up():
+        time.sleep(0.1)
+
+
+class ArtifactsHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=ARTIFACTS, **kw)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")  # a page republished shows at once
+        super().end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+class ArtifactsServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def verify_request(self, request, client_address):
+        return loopback(client_address[0])
+
+
+def loopback(addr):
+    return addr in ("127.0.0.1", "::1") or addr.startswith("::ffff:127.")
+
+
+def cmd_artifacts_serve():
+    """ZL14: serve ARTIFACTS over https on ARTIFACTS_PORT, to this Mac only."""
+    os.makedirs(ARTIFACTS, exist_ok=True)
+    try:
+        ca, cert, key = tls_files()
+        server = ArtifactsServer(("0.0.0.0", ARTIFACTS_PORT), ArtifactsHandler)
+    except (OSError, subprocess.CalledProcessError) as e:
+        if not artifacts_up():
+            log(f"artifacts server: not started on port {ARTIFACTS_PORT}: {e}")
+        return
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    with open(f"{HOME}/artifacts-serve.pid", "w") as f:
+        f.write(str(os.getpid()))
+    server.serve_forever()
+
+
+def artifacts_host_ok():
+    """ZL14: artifacts.local.de points at this Mac."""
+    with contextlib.suppress(OSError):
+        return all(loopback(a[4][0]) for a in socket.getaddrinfo(ARTIFACTS_HOST, ARTIFACTS_PORT))
+    return False
 
 
 STATUS_BEING_MADE = """<!doctype html><meta charset="utf-8"><title>Status</title>
@@ -1491,29 +1605,22 @@ def run_status_soon(zid):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def publisher():
-    """publish-artifact: on PATH, else the newest one the plugins have."""
-    found = os.environ.get("ZIDEV_PUBLISH") or shutil.which("publish-artifact")
-    plugins = glob.glob(os.path.expanduser("~/.claude/plugins/cache/*/*/*/bin/publish-artifact"))
-    return found or max(plugins, key=os.path.getmtime, default=None)
-
-
 def publish_status(zid):
-    """ZL9: the page file published locally, with the script that reloads open copies when it changes."""
+    """ZL9, ZL14: the page file published on zidev's artifacts server, with the script that reloads open copies
+    when it changes."""
     page = f"{STATUS_PAGES}/{zid}/index.html"
     with open(page, encoding="utf-8") as f:
         html = f.read()
     if 'id="zidev-status-reload"' not in html:
         with open(page, "a", encoding="utf-8") as f:
             f.write(STATUS_RELOAD)
-    publish = publisher()
-    if not publish:
-        log("status page: publish-artifact not found")
-        return
-    r = subprocess.run([publish, "--local", page, status_slug(zid), "--project", "zidev", "--type", "status"],
-                       capture_output=True, text=True, timeout=120)
-    if r.returncode:
-        log(f"status page {zid}: publishing failed: {r.stderr.strip()[-300:]}")
+    served = f"{ARTIFACTS}/{status_slug(zid)}/index.html"
+    os.makedirs(os.path.dirname(served), exist_ok=True)
+    shutil.copyfile(page, served + ".new")
+    os.replace(served + ".new", served)  # an open copy never reads half a page
+    ensure_artifacts_server()
+    if test_hook := os.environ.get("ZIDEV_PUBLISH"):  # selftest: records each publish
+        subprocess.run([test_hook, "--local", served, status_slug(zid), "--project", "zidev", "--type", "status"])
 
 
 STATUS_EVERY_S = float(os.environ.get("ZIDEV_STATUS_EVERY_S", 60))  # ZL9: at most this often while a session works
@@ -2524,6 +2631,11 @@ def cmd_doctor():
         d = load_state()
         missing = [x for x in d["sessions"] if x["id"] not in wins and x["cwd"] not in stopped_projects(d)]  # ZI82
         check(not missing, f"{len(wins)} session windows", "zidev start (restores missing windows)")
+    print("artifacts (status pages)")
+    check(artifacts_host_ok(), f"{ARTIFACTS_HOST} points at this Mac",
+          f"sudo sh -c 'echo \"127.0.0.1 {ARTIFACTS_HOST}\" >> /etc/hosts'")
+    check(artifacts_up(), f"zidev serves https://{ARTIFACTS_HOST}/ (port {ARTIFACTS_PORT})",
+          "zidev start (it starts the server); see zidev logs")
     if os.path.exists(LOG) and os.path.getsize(LOG):
         check(True, f"log {LOG} ({os.path.getsize(LOG)} bytes; zidev logs)")
     sys.exit(0 if ok else 1)
@@ -4643,6 +4755,14 @@ def cmd_tab(args):
             new_session(cwd)
 
 
+def cmd_sidebar_wake():
+    """Tmux hook: a shown window whose sidebar was parked (maybe_park) gets its sidebar process back."""
+    for pane in (tmux("list-panes", "-a", "-f", "#{&&:#{@zidev_parked},#{&&:#{window_active},#{session_attached}}}",
+                      "-F", "#{pane_id}") or "").split():
+        tmux("set", "-p", "-u", "-t", pane, "@zidev_parked")
+        tmux("respawn-pane", "-k", "-t", pane, self_cmd("sidebar"))
+
+
 def cmd_tabsync():
     """After a pane exits: fill windows whose shown tab died, drop orphaned tabs."""
     repair_tabs()
@@ -4716,7 +4836,7 @@ def install_tmux_hooks():
     tmux("set-hook", "-g", "client-resized", f"run-shell -b \"{me} fit\"")  # every window at the view's size
     for hook in ("session-window-changed", "window-pane-changed", "client-session-changed", "client-attached",
                  "client-detached", "client-light-theme", "client-dark-theme"):
-        tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}; {tell}\"")
+        tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}; {tell}; {me} sidebar-wake\"")
     tmux("bind", "-n", "C-q", *palette_popup("#{pane_id}"))  # the palette where cmd-k does not reach zidev
     # keys Zed sends for cmd-w / cmd-t while a terminal shows zidev (see ZED_KEYS)
     for n, (seq, action) in enumerate(USER_KEYS):
@@ -5186,6 +5306,7 @@ class Sidebar:
         self.waits = set()   # panes of terminal tabs that wait for you
         self.standby_checked = time.time()  # ZI94: when it last looked whether its session may go to standby
         self.bg_checked = {}  # ZI104: when a done session's open helpers were last recounted
+        self.hidden_at = time.time()  # since when it has been hidden (not shown in a client)
         self.woken = 0.0     # when it last woke its session from standby
         self.menu = None     # the row right-clicked: its menu's action is for it (ZI96: the bar stays)
         self.to_shown = False  # a click: then the bar is on what the window shows (ZI96)
@@ -6255,6 +6376,15 @@ class Sidebar:
         if pid.isdigit() and can == "1":  # its pane process knows standby (not one from before it, until R)
             go_standby(self.my_id, int(pid))
 
+    def maybe_park(self):
+        """Hidden for config "sidebar_park_s" (120) with its session in standby (nothing left for it to decide or wake): the sidebar
+        process ends, its pane stays with a sleep; `zidev sidebar-wake` (tmux hooks) starts it when the window is shown."""
+        if (not self.my_id or self.status.get(self.my_id, {}).get("state") != "standby"
+                or time.time() - self.hidden_at < float(read_json(CONFIG, {}).get("sidebar_park_s", 120))):
+            return
+        tmux("set", "-p", "-t", self.pane, "@zidev_parked", "1")
+        tmux("respawn-pane", "-k", "-t", self.pane, "exec sleep 2147483647")
+
     def keep_status_current(self):
         """ZL9: its own session's status page made again when the session said more (also if a Stop hook got lost)."""
         if self.my_id and status_behind(self.my_id, self.status.get(self.my_id, {}).get("transcript")):
@@ -6284,8 +6414,10 @@ class Sidebar:
                 self.select_shown()
             self.maybe_standby()
             self.keep_status_current()
+            self.maybe_park()
             return
         self.focused, shown, self.visible = flags[2] == "1", self.visible, True
+        self.hidden_at = time.time()
         self.load(snap)
         self.wake_mine()
         self.keep_status_current()
@@ -6721,7 +6853,7 @@ def cmd_selftest(args=()):
     os.chmod(f"{root}/opencode", 0o755)
     sock = f"zidev-selftest-{os.getpid()}"
     env = {**os.environ, "ZIDEV_HOME": home, "ZIDEV_SOCKET": sock, "ZIDEV_CLAUDE": fake, "ZIDEV_QWEN": f"{root}/qwen", "ZIDEV_OPENCODE": f"{root}/opencode",
-           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_STATUS_EVERY_S": "1", "ZIDEV_PUBLISH": f"{root}/publish", "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill", "ZIDEV_STYLES_DIR": f"{root}/styles",
+           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_STATUS_EVERY_S": "1", "ZIDEV_PUBLISH": f"{root}/publish", "ZIDEV_ARTIFACTS_PORT": str(free_port()), "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill", "ZIDEV_STYLES_DIR": f"{root}/styles",
            "ZIDEV_OPENER": browser, "ZIDEV_COPY": f"{root}/copy", "ZIDEV_PASTE": f"{root}/paste", "ZIDEV_TELL_APP": f"{root}/tell",
            "TODO_HOME": f"{root}/todo-home"}
     env.pop("TMUX", None)
@@ -7730,7 +7862,7 @@ def cmd_selftest(args=()):
             hook_b = lambda ev: z("hook", stdin=json.dumps(ev), extra={"ZIDEV_ID": zid_b})
             hook_b({"hook_event_name": "UserPromptSubmit", "prompt": "long job"})
             conf = read_json(f"{home}/config.json", {})
-            write_json(f"{home}/config.json", {**conf, "standby_min": 0.03})  # 2 s
+            write_json(f"{home}/config.json", {**conf, "standby_min": 0.03, "sidebar_park_s": 1})  # 2 s
             time.sleep(3)
             check("standby: a working session never goes to standby",
                   not wait(lambda: poke() or claude_b() != first_b, 4) and status(zid_b)["state"] == "working")
@@ -7744,6 +7876,15 @@ def cmd_selftest(args=()):
             check("standby: shown again, Claude starts again in place",
                   wait(lambda: len(args().splitlines()) == n_args + 1 and claude_b()
                        and status(zid_b).get("state") == "idle" and wins().get(zid_b) == wid2))
+            t("select-window", "-t", wid)
+            side_cmd = lambda: t("display", "-p", "-t", f"{wid2}.0", "#{pane_start_command}")
+            check("standby: hidden and in standby, its sidebar process ends (pane stays)",
+                  wait(lambda: poke() or (status(zid_b).get("state") == "standby" and "sleep" in side_cmd()), 15)
+                  and "sidebar" not in side_cmd())
+            n_args = len(args().splitlines())
+            t("select-window", "-t", wid2)
+            check("standby: shown again, its sidebar is back and Claude starts",
+                  wait(lambda: "sidebar" in side_cmd() and len(args().splitlines()) == n_args + 1, 15))
             t("select-window", "-t", wid)
             write_json(f"{home}/config.json", conf)
             tree = subprocess.Popen(["sh", "-c", "sh -c \"sh -c 'sleep 30; : shell-snapshots' ; :\" ; :"])
@@ -8480,6 +8621,12 @@ esac
                   and "Status of the work" in open(f"{home}/helper-input").read())
             check("ZL9: the published page reloads itself when it changes",
                   open(f"{root}/published.html").read().count('id="zidev-status-reload"') == 1)
+            port = env["ZIDEV_ARTIFACTS_PORT"]
+            served = subprocess.run(["curl", "-s", "--resolve", f"{ARTIFACTS_HOST}:{port}:127.0.0.1", "--cacert",
+                                     f"{home}/tls/ca.pem", f"https://{ARTIFACTS_HOST}:{port}/zidev-status-{zs[:8]}/"],
+                                    capture_output=True, text=True).stdout
+            check("ZL14: zidev serves the page over https, its certificate signed by zidev's authority",
+                  "Status of the work" in served and served == page_now())
             talk = f"{root}/status-talk.jsonl"
             z("hook", stdin=json.dumps({"hook_event_name": "Notification", "transcript_path": talk}), extra={"ZIDEV_ID": zs})
             time.sleep(1.2)  # the last run is a while ago
@@ -8500,6 +8647,8 @@ esac
     finally:
         if client:
             client.kill()
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(open(f"{home}/artifacts-serve.pid").read()), signal.SIGTERM)
         subprocess.run(["tmux", "-L", sock, "kill-server"], capture_output=True)
         shutil.rmtree(root, ignore_errors=True)
     print(f"\n{'all passed' if not failed else f'{len(failed)} failed'}")
@@ -8523,10 +8672,10 @@ def main():
         return
     if cmd == "ispath":  # every click in a pane: keep it light
         return cmd_ispath(*args[1:5])
-    if cmd in ("click", "bang", "tab", "tabsync", "html", "fit"):  # tmux bindings and hooks
+    if cmd in ("click", "bang", "tab", "tabsync", "html", "fit", "sidebar-wake"):  # tmux bindings and hooks
         try:
             {"click": lambda: cmd_click(*args[1:4]), "bang": lambda: cmd_bang(*args[1:5]), "tab": lambda: cmd_tab(args[1:]),
-             "tabsync": cmd_tabsync, "html": lambda: cmd_html(*args[1:5]), "fit": fit_windows}[cmd]()
+             "tabsync": cmd_tabsync, "html": lambda: cmd_html(*args[1:5]), "fit": fit_windows, "sidebar-wake": cmd_sidebar_wake}[cmd]()
         except Exception:
             log(f"{cmd}: {traceback.format_exc()}")
         return
@@ -8599,6 +8748,8 @@ def main():
         cmd_page_say(args[1], args[2])
     elif cmd == "status-run":
         cmd_status_run(args[1])
+    elif cmd == "artifacts-serve":
+        cmd_artifacts_serve()
     elif cmd == "link":
         cmd_link(args[1:])
     elif cmd == "preview":
