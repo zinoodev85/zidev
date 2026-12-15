@@ -170,6 +170,35 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         webView.load(action.request)
         return nil
     }
+
+    /// ZL10: a page of this Mac's puma-dev (artifacts.local.de) opens even where macOS does not trust puma-dev
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+              signedByPumaDev(trust, host: space.host) else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
+/// a server certificate signed by puma-dev's own certificate authority (its cert.pem on this Mac); checked on a
+/// copy of the trust, so other sites keep macOS's own check
+func signedByPumaDev(_ trust: SecTrust, host: String) -> Bool {
+    let file = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/io.puma.dev/cert.pem")
+    guard let pem = try? String(contentsOf: file, encoding: .utf8) else { return false }
+    let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+    guard let der = Data(base64Encoded: base64), let authority = SecCertificateCreateWithData(nil, der as CFData),
+          let chain = SecTrustCopyCertificateChain(trust) else { return false }
+    var copy: SecTrust?
+    guard SecTrustCreateWithCertificates(chain, SecPolicyCreateSSL(true, host as CFString), &copy) == errSecSuccess,
+          let check = copy else { return false }
+    SecTrustSetAnchorCertificates(check, [authority] as CFArray)
+    SecTrustSetAnchorCertificatesOnly(check, true)
+    return SecTrustEvaluateWithError(check, nil)
 }
 
 /// every page, by its pane
