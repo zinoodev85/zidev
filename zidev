@@ -889,9 +889,9 @@ You are inside zidev when `ZIDEV_ID` is set: it is your session's id. Your proje
 
 ## What you can do for the user
 
-- Show a file: write `path:line` (e.g. `src/a.ts:42`) in your answer; a click opens a preview at that line.
+- Show a file: write `path:line` (e.g. `src/a.ts:42`) in your answer; a double click opens a preview at that line.
   Or open it yourself: `zidev open FILE[:LINE]` (preview), `zidev open FILE --tab` (a tab under the project).
-- Web links in your output open in the browser on a plain click.
+- Web links in your output open in the browser on a double click.
 - Rename your project in the sidebar (the folder stays): `zidev rename-project "Name"`; `""` gives back the folder name.
 - A new session in another folder: `zidev new DIR`. Give it its task right away: `zidev new DIR --prompt "…"`
   (Claude's first message, sent when the session starts). More: `--resume CLAUDE_ID` (resume that Claude session; a cold one, no process and transcript idle 60+ min, is refused with exit 4, `--investor` is only for the investor's own click),
@@ -3693,6 +3693,14 @@ def bang_from(rows, y, x, width):
         alone = run and re.match(r"\s*!\s*$", run[2]) and run[1] >= len(plain.rstrip())  # "!" ends the row,
         if not run or not run[3] or not (re.match(r"\s*! ?\S", run[2]) or alone):  # the command on the next
             return None
+    text, last = joined_run(rows, y, run, width)
+    cmd = text.strip()[1:].strip().strip("`")
+    return (cmd, last) if cmd else None
+
+
+def joined_run(rows, y, run, width):
+    """A color run with the parts it wraps onto in the next rows: (its whole text, its last row)."""
+    plain = ANSI.sub("", rows[y])
     text, end, last = run[2], run[1], y
     for nxt in rows[y + 1:y + 5]:  # wrapped: the same color goes on after the indent
         if end < len(plain.rstrip()):
@@ -3708,8 +3716,35 @@ def bang_from(rows, y, x, width):
         full = width and end >= width - 2 and len(text.split()[-1]) + len(word) > width - lead[0]
         text = text.rstrip() + ("" if full else " ") + lead[2].strip()
         plain, end, last = ANSI.sub("", nxt), lead[1], last + 1
-    cmd = text.strip()[1:].strip().strip("`")
-    return (cmd, last) if cmd else None
+    return text, last
+
+
+CODE_COLORS = ("38;2;87;105;247", "34")  # the dark blue Claude shows inline code in; plain blue
+
+
+def code_from(rows, y, x, width):
+    """The dark blue text under (x, y) with the rows it wraps onto: (the text, its last row), or None."""
+    run = next((r for r in color_runs(rows[y]) if r[0] <= x < r[1]), None)
+    if not run or fg_of(run[3]) not in CODE_COLORS:
+        return None
+    text, last = joined_run(rows, y, run, width)
+    return text.strip().strip("`"), last
+
+
+def code_at(rows, y, x, width=None):
+    """ZI100: the dark blue text under (x, y), whole; a click on a wrapped part counts too."""
+    rows = [re.sub(r"\033\]8;[^\033\a]*(\033\\|\a)", "", r) for r in rows]  # no hyperlinks
+    if not 0 <= y < len(rows):
+        return None
+    lead = next((r for r in color_runs(rows[y]) if r[2].strip()), None)
+    if lead and lead[0] <= x < lead[1]:
+        for up in range(1, min(y, 4) + 1):  # a wrapped part: the text starts a row or more above
+            plain = ANSI.sub("", rows[y - up])
+            hit = code_from(rows, y - up, len(plain.rstrip()) - 1, width)
+            if hit and hit[1] >= y:
+                return hit[0]
+    hit = code_from(rows, y, x, width)
+    return hit[0] if hit and hit[0] else None
 
 
 SHORTHAND = re.compile(r"(?<![\w-])(?:[kyxnd](?: \d+)+|\d+[kyxnd?])(?![\w-])")
@@ -3771,7 +3806,7 @@ def show_commit(zid, repo, sha):
         tmux("set", "-p", "-t", pane, "@zidev_commit", "1")
 
 
-def clicked_path(pane, x, y, link=""):
+def clicked_path(pane, x, y, link="", copy=True):
     """What a click at (x, y) hits: (zid, path, line) for a file, (zid, None, word) for a path to a file
     that does not exist, (zid, "url", url) for a web link, None for anything else (plain text, the sidebar)."""
     info = tmux("display", "-p", "-t", pane, "#{pane_current_path}\t#{pane_width}\t#{pane_index}")
@@ -3785,6 +3820,9 @@ def clicked_path(pane, x, y, link=""):
         cmd = bang_at(screen(pane, ansi=True), int(y), int(x), int(width))
         if cmd:
             return zid, "bang", cmd
+        code = copy and code_at(screen(pane, ansi=True), int(y), int(x), int(width))
+        if code:  # ZI100: dark blue text: a click copies it; copy=False: what it names (a double click opens that)
+            return zid, "code", code
     if not zid:
         return None
     s = session_of(zid) or {}
@@ -3818,7 +3856,7 @@ def clicked_path(pane, x, y, link=""):
     if "://" not in word and LOOKS_LIKE_FILE.match(word):
         return zid, None, word
     url = next((u for u in (link, *(w.rstrip(".,;:)") for w in words)) if re.match(r"https?://\S+$", u or "")), None)
-    if url:  # a plain click opens it (iTerm would need cmd-click)
+    if url:  # a double click opens it (iTerm would need cmd-click)
         return zid, "url", url
     return None
 
@@ -3830,14 +3868,19 @@ def cmd_ispath(pane, x, y, link=""):
 
 
 def cmd_click(pane, x, y):
-    """A click in a pane (tmux MouseUp1Pane): a file path under it opens in the preview."""
+    """A click in a pane (tmux MouseUp1Pane): a `! command` or dark blue text under it is copied.
+    ZI102: a link under it does nothing yet, it opens on a double click (cmd_bang)."""
     hit = clicked_path(pane, x, y, tmux("show", "-gv", "@zidev_link") or "")
-    if not hit:
-        return
+    if hit and hit[1] in ("bang", "code"):
+        open_hit(pane, hit)
+
+
+def open_hit(pane, hit):
+    """Open what hit (from clicked_path) names; a `! command` or dark blue text is copied."""
     zid, path, line = hit
     if path == "pick":
         pick_file(zid, pane, *line)
-    elif path == "bang":  # a click copies it; a double click types it into the prompt (bang_prompt)
+    elif path in ("bang", "code"):  # a click copies it; a double click types a bang into the prompt (cmd_bang)
         copy_text(line)
         tmux("display-message", "-d", "1500", f"copied: {line}")
     elif path == "commit":
@@ -3859,11 +3902,12 @@ def copy_text(text):
 
 
 def cmd_bang(pane, x, y, run=""):
-    """A double click on a `! command` in Claude: typed into its prompt, not sent (⏎ is yours).
+    """A double click on a link (ZI102): it opens. On a `! command` in Claude: typed into its prompt, not sent (⏎ is yours).
     cmd-click (the zidev app, `run`): typed and sent; a reply shorthand ("3y") is added to the prompt, not sent. Exit 1 when there is none: the double click
-    selects a word as usual, a cmd-click is a plain click."""
+    selects a word as usual. A cmd-click on a link opens it too."""
     rows = screen(pane) if run else []  # before anything focuses it (Claude redraws then)
-    hit = clicked_path(pane, x, y)
+    link = tmux("show", "-gv", "@zidev_link") or ""
+    hit = clicked_path(pane, x, y, link)
     if run:
         tmux("select-pane", "-t", pane)
     if run and (not hit or hit[1] != "bang") and tmux("display", "-p", "-t", pane, "#{@zidev_side}") == "claude":
@@ -3871,10 +3915,14 @@ def cmd_bang(pane, x, y, run=""):
         if short:  # cmd-click on "3y": added to the prompt; click several, ⏎ sends them together
             tmux("send-keys", "-t", pane, "-l", short + " ")
             return
-    if not hit or hit[1] != "bang":
-        if run:  # cmd-click on anything else: a plain click (an exit 1 would show tmux's "returned 1")
-            return cmd_click(pane, x, y)
+    if hit and hit[1] == "code" and not run:  # ZI101: a double click on dark blue text opens what it names
+        hit = clicked_path(pane, x, y, link, copy=False)
+    if not hit:
+        if run:  # cmd-click on nothing: nothing (an exit 1 would show tmux's "returned 1")
+            return
         sys.exit(1)
+    if hit[1] != "bang":  # a link: it opens
+        return open_hit(pane, hit)
     tmux("send-keys", "-t", pane, "-l", "!")
     time.sleep(0.15)  # Claude switches to its bash mode first
     tmux("send-keys", "-t", pane, "-l", hit[2])
@@ -4035,24 +4083,23 @@ def install_tmux_hooks():
         tmux("bind", "-n", key, "if-shell", "-F", where,
              f"run-shell -b \"{me} tab {action} '#{{pane_id}}'\"", f"send-keys {key}")
     tmux("unbind", "-n", "MouseDown1Status")  # the tab bar of older versions
-    # a click on a file path opens it (preview, browser or default app); the app under it never gets
-    # that click, other clicks reach it as usual. The sidebar is skipped without asking zidev.
+    # a double click on a link opens it (preview, browser or default app); the app under it never gets
+    # a click on a link, other clicks reach it as usual. The sidebar is skipped without asking zidev.
     at = "'#{pane_id}' '#{mouse_x}' '#{mouse_y}'"
     ispath = f"{me} ispath {at} '#{{mouse_hyperlink}}'"
     tmux("bind", "-n", "MouseDown1Pane", "select-pane", "-t", "=", "\\;", "if-shell", "-F", "#{==:#{pane_index},0}",
          "send-keys -M", f"if-shell \"{ispath}\" '' 'send-keys -M'")
-    # a double click on a `! command` in Claude types it into its prompt; elsewhere it selects a word
+    # a double click on a link opens it, on a `! command` in Claude types it into its prompt; else it selects a word
     word = ("select-pane -t = ; if-shell -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' { send-keys -M } "
             "{ copy-mode -H ; send-keys -X select-word ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel }")
-    tmux("bind", "-n", "DoubleClick1Pane", "if-shell", "-F", "#{==:#{@zidev_side},claude}",
+    tmux("bind", "-n", "DoubleClick1Pane", "if-shell", "-F", "#{!=:#{pane_index},0}",
          f"if-shell \"{me} bang {at}\" '' {{ {word} }}", word)
     # cmd-click: the zidev app sends it as ctrl-alt-click (a terminal can't report cmd); on a
-    # `! command` in Claude it runs it, elsewhere it is a plain click
-    # in the sidebar a cmd-click is a click. In Claude the pane is focused only once its screen is read:
+    # `! command` in Claude it runs it, a link opens
+    # in the sidebar a cmd-click is a click. The pane is focused only once its screen is read:
     # focusing first makes Claude redraw, and the row clicked would hold another line by then
     tmux("bind", "-n", "C-M-MouseDown1Pane", "if-shell", "-F", "#{==:#{pane_index},0}",
-         "select-pane -t = ; send-keys -M", f"if-shell -F '#{{==:#{{@zidev_side}},claude}}' "
-         f"{{ run-shell -b \"{me} bang {at} run\" }} {{ select-pane -t = ; run-shell -b \"{me} click {at}\" }}")
+         "select-pane -t = ; send-keys -M", f"run-shell -b \"{me} bang {at} run\"")
     # its release: the sidebar's, else no one's (focusing here would race the screen read)
     tmux("bind", "-n", "C-M-MouseUp1Pane", "if-shell", "-F", "#{==:#{pane_index},0}", "send-keys -M")
     tmux("bind", "-n", "MouseUp1Pane", "set", "-gF", "@zidev_link", "#{mouse_hyperlink}", "\\;",
@@ -6074,6 +6121,14 @@ def cmd_selftest():
                 client.stdin.write(f"\x1b[<{button};{left + x + 1};{top + y + 1}{end}".encode())
                 client.stdin.flush()
                 time.sleep(0.1)
+        def double_click(pane, x, y, done):  # two real clicks, again until done() holds
+            for _ in range(3):  # the client may not see two clicks in time as one double click
+                time.sleep(0.6)  # not a double click with the one before
+                mouse_click(pane, x, y)
+                mouse_click(pane, x, y)
+                if wait(done, 3):
+                    return True
+            return False
         def lit(pane):  # the sidebar row under its gray bar
             return next((l for l in t("capture-pane", "-p", "-e", "-t", pane).splitlines() if re.search(r"48;5;23[68]m", l)), "")
 
@@ -6418,7 +6473,9 @@ def cmd_selftest():
         screen = t("capture-pane", "-p", "-t", term).split("\n")
         y = next(i for i, l in enumerate(screen) if l.startswith("Read("))
         mouse_click(term, 7, y)
-        check("click on a path: preview shows that file", wait(lambda: "package.json" in floats()))
+        check("ZI102: one click on a path: nothing opens", not wait(lambda: "package.json" in floats(), 1))
+        check("ZI102: double click on a path: preview shows that file",
+              double_click(term, 7, y, lambda: "package.json" in floats()))
         z("click", term, "1", str(y))
         check("click beside a path: nothing", "package.json" in floats())
         esc = lambda: t("send-keys", "-K", "-c", t("list-clients", "-F", "#{client_name}").split()[0], "Escape")
@@ -6431,22 +6488,19 @@ def cmd_selftest():
         wait(lambda: "  todos/open/wrapnote.md" in t("capture-pane", "-p", "-t", term))
         screen = t("capture-pane", "-p", "-t", term).split("\n")
         wy = next(i for i, l in enumerate(screen) if l.startswith("• Chat"))
-        mouse_click(term, 12, wy)
-        check("click on the first row of a wrapped path: the whole file",
-              wait(lambda: "wrapnote.md" in floats()))
+        check("double click on the first row of a wrapped path: the whole file",
+              double_click(term, 12, wy, lambda: "wrapnote.md" in floats()))
         esc()
         wait(lambda: not floats())
-        mouse_click(term, 6, wy + 1)
-        check("click on its indented second row (wrapped at a -): the whole file",
-              wait(lambda: "wrapnote.md" in floats()))
+        check("double click on its indented second row (wrapped at a -): the whole file",
+              double_click(term, 6, wy + 1, lambda: "wrapnote.md" in floats()))
         esc()
         wait(lambda: not floats())
         t("send-keys", "-t", term, "-l", "clear; echo 'Read(package.json) and more'")  # its preview again, for below
         t("send-keys", "-t", term, "Enter")
         wait(lambda: "Read(package.json)" in t("capture-pane", "-p", "-t", term))
-        mouse_click(term, 7, y)
-        wait(lambda: "package.json" in floats())
-        check("a click on a web link is zidev's (it opens the browser)",
+        double_click(term, 7, y, lambda: "package.json" in floats())
+        check("a click on a web link is zidev's (a double click opens the browser)",
               z("ispath", term, "1", str(y), "https://example.com/issues/181").returncode == 0
               and z("ispath", term, "1", str(y), "").returncode == 1)
         esc()
@@ -6461,14 +6515,33 @@ def cmd_selftest():
         mouse_click(term, 9, by)
         check("click on a `! command` in Claude: copied",
               wait(lambda: open(f"{root}/copied").read() == "bangtest ran"))
+        t("send-keys", "-t", term, "-l", "clear; printf 'run \\033[38;2;87;105;247mcodetest auth import\\033[39m in the volume\\n'")
+        t("send-keys", "-t", term, "Enter")
+        wait(lambda: "run codetest auth import in" in t("capture-pane", "-p", "-t", term))
+        cy = next(i for i, l in enumerate(t("capture-pane", "-p", "-t", term).split("\n")) if l.startswith("run codetest"))
+        mouse_click(term, 9, cy)
+        check("ZI100: click on a dark blue text: copied",
+              wait(lambda: open(f"{root}/copied").read() == "codetest auth import"))
+        mouse_click(term, 28, cy)
+        check("ZI100: click on plain text next to it: not copied",
+              z("ispath", term, "28", str(cy), "").returncode == 1)
+        t("send-keys", "-t", term, "-l", "clear; printf 'see \\033[38;2;87;105;247mpackage.json\\033[39m here\\n'")
+        t("send-keys", "-t", term, "Enter")
+        wait(lambda: "see package.json here" in t("capture-pane", "-p", "-t", term))
+        fy = next(i for i, l in enumerate(t("capture-pane", "-p", "-t", term).split("\n")) if l.startswith("see package"))
+        mouse_click(term, 6, fy)
+        check("ZI101: click on a dark blue file name: copied, not opened",
+              wait(lambda: open(f"{root}/copied").read() == "package.json") and "package.json" not in floats())
+        check("ZI101: double click on it: the file opens in the preview",
+              double_click(term, 6, fy, lambda: "package.json" in floats()))
+        esc()
+        wait(lambda: not floats())
+        t("send-keys", "-t", term, "-l", "clear; printf 'type \\033[34m! bangtest ran\\033[39m in the prompt\\n'")
+        t("send-keys", "-t", term, "Enter")
+        wait(lambda: "type ! bangtest ran in" in t("capture-pane", "-p", "-t", term))
+        by = next(i for i, l in enumerate(t("capture-pane", "-p", "-t", term).split("\n")) if l.startswith("type !"))
         typed = lambda: t("capture-pane", "-p", "-t", term).rstrip().endswith("!bangtest ran")
-        for _ in range(3):  # the client may not see two clicks in time as one double click
-            time.sleep(0.6)  # not a double click with the one before
-            mouse_click(term, 9, by)
-            mouse_click(term, 9, by)
-            if wait(typed, 3):
-                break
-        check("double click on it: typed into Claude's prompt, not sent", typed())
+        check("double click on it: typed into Claude's prompt, not sent", double_click(term, 9, by, typed))
         t("send-keys", "-t", term, "C-u")
         mouse_click(term, 9, by, button=24)  # the zidev app's cmd-click
         sent = lambda: any(l.rstrip().endswith("!bangtest ran")
@@ -6483,6 +6556,10 @@ def cmd_selftest():
               bang_at(wrapped, 0, 4, 28) == bang_at(wrapped, 1, 5, 28) == "sh /tmp/a-very-long/path/vars.sh go-auth GA"
               and bang_at(wrapped, 3, 4, 28) is None)
         edge = [f"  {blue}! S=/private/tmp/xyzab; sed", f"\033[39m  {blue}-e 's#a#b#' f.sh\033[39m"]
+        code_rows = [f"  an {blue}opencode auth", f"\033[39m  {blue}import --now\033[39m then"]
+        check("ZI100: a dark blue text wrapped over rows: all of it, from either row; plain text: none",
+              code_at(code_rows, 0, 8, 22) == code_at(code_rows, 1, 4, 22) == "opencode auth import --now"
+              and code_at(code_rows, 0, 3, 22) is None and code_at(code_rows, 1, 16, 22) is None)
         check("a `! command` whose row ends with a whole word at the edge: the space after it stays",
               bang_at(edge, 0, 4, 30) == bang_at(edge, 1, 4, 30) == "S=/private/tmp/xyzab; sed -e 's#a#b#' f.sh")
         t("set", "-p", "-t", term, "@zidev_side", "term")
@@ -6526,7 +6603,7 @@ def cmd_selftest():
         check("a click on a folder path is zidev's (not a web link)",
               wait(lambda: z("ispath", term, "8", str(ay), "").returncode == 0))
         check("its listing shows in the preview",
-              wait(lambda: z("click", term, "8", str(ay)) and "v2_persisch" in floats())
+              wait(lambda: z("bang", term, "8", str(ay)) and "v2_persisch" in floats())
               and wait(lambda: "ep1.txt" in t("capture-pane", "-p", "-t", floats().split()[0])))
         esc()
         wait(lambda: not floats())
@@ -6536,11 +6613,11 @@ def cmd_selftest():
         t("send-keys", "-t", term, "Enter")
         wait(lambda: any(l.startswith("see lines") for l in t("capture-pane", "-p", "-t", term).split("\n")))
         ly = next(i for i, l in enumerate(t("capture-pane", "-p", "-t", term).split("\n")) if l.startswith("see lines"))
-        z("click", term, "8", str(ly))
+        z("bang", term, "8", str(ly))
         marked = lambda n: any(re.sub(r"\033\[[0-9;]*m", "", l).split() == ["line", str(n)]
                                and re.search(r"\b48;[25];", l)  # a background: bat's highlight
                                for l in t("capture-pane", "-p", "-e", "-t", floats().split()[0]).split("\n"))
-        check("ZI87: a click on lines.ts:150-152: the preview scrolled to them, all three marked",
+        check("ZI87: a double click on lines.ts:150-152: the preview scrolled to them, all three marked",
               wait(lambda: "lines.ts" in floats()) and wait(lambda: marked(150))
               and marked(151) and marked(152) and not marked(149) and not marked(153))
         esc()
@@ -6552,7 +6629,7 @@ def cmd_selftest():
         t("send-keys", "-t", term, "Enter")
         wait(lambda: any(l.startswith("see Dup") for l in t("capture-pane", "-p", "-t", term).split("\n")))
         dy = next(i for i, l in enumerate(t("capture-pane", "-p", "-t", term).split("\n")) if l.startswith("see Dup"))
-        mouse_click(term, 6, dy)
+        z("bang", term, "6", str(dy))
         bar = lambda: t("capture-pane", "-p", "-t", side)
         check("a name several files have: they list in the sidebar to pick",
               wait(lambda: "which Dup.ts?" in bar() and "src/Dup.ts" in bar() and "lib/Dup.ts" in bar()))
@@ -6566,8 +6643,7 @@ def cmd_selftest():
         t("send-keys", "-t", term, "-l", "cd - >/dev/null; clear; echo 'Read(package.json) and more'")
         t("send-keys", "-t", term, "Enter")
         wait(lambda: "Read(package.json)" in t("capture-pane", "-p", "-t", term))
-        mouse_click(term, 7, y)
-        wait(lambda: "package.json" in floats())
+        double_click(term, 7, y, lambda: "package.json" in floats())
         check("a link without a line takes the line shown: UITicket.svelte.ts:96",
               line_in("UITicket.svelte.ts:96", "/p/src/UITicket.svelte.ts") == "96"
               and line_in("Other.ts:9", "/p/src/UITicket.svelte.ts") is None)
@@ -6605,7 +6681,7 @@ def cmd_selftest():
         t("send-keys", "-t", term, "Enter")
         wait(lambda: "Read(page.html)" in t("capture-pane", "-p", "-t", term))
         screen = t("capture-pane", "-p", "-t", term).split("\n")
-        z("click", term, "7", str(next(i for i, l in enumerate(screen) if l.startswith("Read("))))
+        z("bang", term, "7", str(next(i for i, l in enumerate(screen) if l.startswith("Read("))))
         time.sleep(0.5)
         t("send-keys", "-K", "-c", t("list-clients", "-F", "#{client_name}").split()[0], "b")
         def served():
@@ -6622,7 +6698,7 @@ def cmd_selftest():
         t("send-keys", "-t", term, "Enter")
         wait(lambda: "Read(clip.mp4)" in t("capture-pane", "-p", "-t", term))
         screen = t("capture-pane", "-p", "-t", term).split("\n")
-        z("click", term, "7", str(next(i for i, l in enumerate(screen) if l.startswith("Read("))))
+        z("bang", term, "7", str(next(i for i, l in enumerate(screen) if l.startswith("Read("))))
         check("click on a binary file: opened in its default app",
               wait(lambda: open(f"{root}/opened").read().strip().endswith("/clip.mp4")))
         subprocess.call(["pkill", "-f", f"http.server .*{os.path.basename(root)}/proj"])

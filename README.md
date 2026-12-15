@@ -88,10 +88,10 @@ Tabs are full screen; only Claude can have a terminal next to it (`cmd-t`).
 
 ## Files
 
-- Click a path in Claude (`src/a.ts:12`, `./notes.md`, a `file://` link): a floating preview at that line.
+- Double click a path in Claude (`src/a.ts:12`, `./notes.md`, a `file://` link): a floating preview at that line. One click opens nothing.
   Relative paths resolve in the session folder. A bare name (`before-table.png`, `Cart.ts:12`) opens when one file has it: a full path shown earlier, else in the project.
   Several files with it: they list at the top of the sidebar (at most 20); Claude (haiku, in the background) guesses
-  which one is meant, that one goes first with `✦`. `⏎` opens, `esc` drops the list. A folder (`anime/v2/`) shows its tree. A plain click on a web link opens the browser.
+  which one is meant, that one goes first with `✦`. `⏎` opens, `esc` drops the list. A folder (`anime/v2/`) shows its tree. A double click on a web link opens the browser.
   A `! command` Claude suggests: a click copies it, a double click types it into Claude's prompt (bash mode), `⏎` is yours. In zidev.app a cmd-click runs it.
 - Preview: `esc` closes, `⏎` keeps it as a tab, `e` edits (back to the preview after), `l` line numbers,
   `/` search. Lines changed on this branch (vs main, incl. uncommitted) are marked. Text starts at the top, keys in a gray line at the bottom.

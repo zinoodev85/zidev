@@ -25,3 +25,10 @@ Replaced or dropped intents from `intent.md`, one dated line each, with what rep
 - **2026-11-02** — "Commits row. Every project has a commits row under its changes tab: …" → ZI37: a changes tab has a commits row under it.
 - **2026-11-03** — "Always a terminal. Every project always has a terminal. Changes …" → ZI28: a new project starts with one Claude session, nothing else; a terminal closes like any tab.
 - **2026-11-03** — "…"Toggle changes" … turns them on / off per project, and that stays." → ZI28: Close on its tab: off.
+- **2026-12-01** — "Web links: a plain click. A plain click on a web link opens it in the browser (no cmd-click needed)." → ZI102: all links open on a double click, not on one click.
+- **2026-12-01** — "Clicking a file path never opens the browser; …" → ZI51: a double click, not a click (ZI102).
+- **2026-12-01** — "Clicking file:line opens the preview at exactly that line." → ZI52: a double click, not a click (ZI102).
+- **2026-12-01** — "Clicking file:16-23 opens the preview …" → ZI87: a double click, not a click (ZI102).
+- **2026-12-01** — "Clicking a path or link that wraps over several lines … opens the whole thing." → ZI55: a double click, not a click (ZI102).
+- **2026-12-01** — "A bare file name … opens on click when exactly one file has it: …" → ZI56: a double click, not a click (ZI102).
+- **2026-12-01** — "A folder path … a click shows its tree in the preview." → ZI57: a double click, not a click (ZI102).

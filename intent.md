@@ -307,28 +307,34 @@ A right-click in a tab gives a menu with just Copy and Paste. No tmux pane menu 
 ## Clicks
 
 ZI51 **Paths stay out of the browser.**
-Clicking a file path never opens the browser; relative paths resolve in the session folder.
+A double click on a file path never opens the browser; relative paths resolve in the session folder.
 
 ZI52 **file:line.**
-Clicking file:line opens the preview at exactly that line.
+A double click on file:line opens the preview at exactly that line.
 
 ZI87 **Line ranges.**
-Clicking file:16-23 opens the preview with lines 16–23 highlighted, scrolled into view.
+A double click on file:16-23 opens the preview with lines 16–23 highlighted, scrolled into view.
 
-ZI53 **Web links: a plain click.**
-A plain click on a web link opens it in the browser (no cmd-click needed).
+ZI102 **Links: a double click opens.**
+All links (file links, web links) open on a double click, not on one click.
 
 ZI54 **`! command`: copy or type.**
 A `! command` Claude suggests: a click copies it, a double click types it into Claude's prompt; I send it.
 
+ZI100 **Dark blue text: a click copies.**
+One click on a dark blue text copies it to the clipboard, without the ! at its beginning.
+
+ZI101 **Dark blue links: a double click opens.**
+A double click on a dark blue link opens it.
+
 ZI55 **Wrapped paths whole.**
-Clicking a path or link that wraps over several lines (also Claude's indented wrap at - or /) opens the whole thing.
+A double click on a path or link that wraps over several lines (also Claude's indented wrap at - or /) opens the whole thing.
 
 ZI56 **Bare file names.**
-A bare file name the AI mentions (before-table.png, Cart.ts:12) opens on click when exactly one file has it: a full path shown earlier, else the project's files.
+A bare file name the AI mentions (before-table.png, Cart.ts:12) opens on a double click when exactly one file has it: a full path shown earlier, else the project's files.
 
 ZI57 **Folder paths.**
-A folder path (anime/v2/) is a path, not a web link: a click shows its tree in the preview.
+A folder path (anime/v2/) is a path, not a web link: a double click shows its tree in the preview.
 
 ZI58 **Several files, one name.**
 A name several files have: they list at the top of the sidebar to pick (at most 20, then "… n more"); the AI is asked in the background which one is meant, that one goes first (✦). esc drops the list.
