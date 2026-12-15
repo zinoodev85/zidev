@@ -2684,8 +2684,10 @@ def standby_reason(zid, st, pane_pid, now=None):
         return st["state"]
     if st.get("state") in ("standby", "exited"):
         return "not running"
-    if st.get("bg", 0) > 0:
-        return "helpers open"
+    if st.get("bg", 0) > 0:  # ZI104: not while helpers run; a helper that died quietly (stuck) no longer holds it
+        quiet = quiet_since(st.get("transcript"))
+        if not (quiet and now - quiet >= stuck_after()):
+            return "helpers open"
     if now - last_used(zid, st) < after:
         return "used lately"
     if loop_pending(st.get("transcript")):
@@ -5390,9 +5392,8 @@ class Sidebar:
                 self.status[zid] = st
                 path = f"{STATUS_DIR}/{zid}.json"
                 disk = read_json(path, {})
-                if disk.get("state") == "done":
-                    disk["bg"] = st["bg"]
-                    write_json(path, disk)
+                disk["bg"] = st["bg"]  # S44: any state; the refresh reloads from disk
+                write_json(path, disk)
         except OSError:
             pass
         return st
@@ -5405,7 +5406,20 @@ class Sidebar:
             state = st.get("was", "done")
         if s["id"] not in self.windows:
             state = "stopped"
-        if state == "done" and st.get("bg", 0) > 0 and s["id"] in self.windows:  # ZI104
+        if state in ("done", "idle") and "bg" not in st and s["id"] in self.windows and s["id"] not in self.bg_checked:
+            self.bg_checked[s["id"]] = time.time()  # ZI104: a session from before the helper count: count once from its transcript
+            if st.get("transcript"):
+                st = dict(st, bg=open_background(st["transcript"]))
+                self.status[s["id"]] = st
+                path = f"{STATUS_DIR}/{s['id']}.json"  # S44: keep it past the next load()
+                try:
+                    if os.path.exists(path):
+                        disk = read_json(path, {})
+                        disk["bg"] = st["bg"]
+                        write_json(path, disk)
+                except OSError:
+                    pass
+        if state in ("done", "idle") and st.get("bg", 0) > 0 and s["id"] in self.windows:  # ZI104
             st = self.recount_bg(s["id"], st)
             if st.get("bg", 0) > 0:
                 quiet = quiet_since(st.get("transcript"))
@@ -7776,6 +7790,23 @@ def cmd_selftest(args=()):
             check("ZI104: done, no helpers: ✓ done", status(zb).get("state") == "done" and status(zb).get("bg") == 0)
             check("ZI104: no standby while helpers are open",
                   standby_reason("x", {"state": "done", "bg": 1}, tree.pid, now=time.time() + 10 ** 6) == "helpers open")
+            check("ZI104: standby allowed once stuck (helpers quiet 15 min)",
+                  standby_reason("x", {"state": "done", "bg": 1, "transcript": tr}, tree.pid, now=time.time() + 10 ** 6) != "helpers open"
+                  and standby_reason("x", {"state": "done", "bg": 1, "transcript": tr}, tree.pid, now=time.time()) == "helpers open")
+            sb = Sidebar.__new__(Sidebar)
+            sb.status, sb.windows, sb.bg_checked, sb.my_id = {"q": {"state": "standby", "was": "done", "transcript": tr, "since": time.time() + 99}}, {"q": 1}, {}, "me"
+            tr2 = f"{root}/bg2.jsonl"
+            with open(tr2, "w") as f:
+                f.write("\n".join(launch) + "\n")
+            sb.status["q"]["transcript"] = tr2
+            write_json(f"{STATUS_DIR}/q.json", {"state": "standby", "was": "done", "transcript": tr2, "since": time.time() + 99})
+            check("ZI104: standby session without bg field: counted once from the transcript, shown as helpers",
+                  sb.state_of({"id": "q"})[0] in ("helpers", "stuck") and sb.status["q"].get("bg") == 2)
+            sb.status = {"q": read_status("q")}  # what Sidebar.load() does on a refresh (S44)
+            check("ZI104: the counted helpers survive a load() refresh", sb.state_of({"id": "q"})[0] in ("helpers", "stuck") and sb.status["q"].get("bg") == 2)
+            os.path.exists(f"{STATUS_DIR}/q.json") and os.remove(f"{STATUS_DIR}/q.json")
+            sb.status["i"], sb.windows["i"] = {"state": "idle", "transcript": tr2, "since": time.time() + 99, "bg": 2}, 1
+            check("ZI104: idle with open helpers shows helpers or stuck", sb.state_of({"id": "i"})[0] in ("helpers", "stuck"))
 
             z("hook", stdin=json.dumps({"hook_event_name": "SessionEnd"}), extra={"ZIDEV_ID": ids()[1]})
             t("kill-window", "-t", wins()[ids()[1]])
