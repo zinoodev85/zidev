@@ -3986,7 +3986,7 @@ def token_at(lines, y, x, width):
         nxt = lines[row + 1]
         start = len(nxt) - len(nxt.lstrip(" "))
         stop = next((i for i in range(start, len(nxt)) if nxt[i] in PATH_SEPARATORS), len(nxt))
-        if stop == start:
+        if stop == start or not re.match(r"[\w\-./~%?#=&+:@]", nxt[start]):  # not more of it: "⏵⏵ auto mode on"
             break
         after.append(nxt[start:stop])
         row, end = row + 1, nxt[stop:]
@@ -7051,6 +7051,9 @@ def cmd_selftest():
         listed = []
         for url in ("https://a.test", "https://b.test", "https://a.test", "https://c.test", "https://d.test"):
             listed = recent_with(listed, url)
+        status_row = ["  ◉ status https://artifacts.local.de/zidev-status-1a2b3c4d/", "  ⏵⏵ auto mode on"]
+        check("ZL7: a double click on the status link: only the link, not the row below it",
+              token_at(status_row, 0, 30, 60)[0] == "https://artifacts.local.de/zidev-status-1a2b3c4d/")
         check("ZL6: only the last 3, newest first",
               [x["url"] for x in listed] == ["https://d.test", "https://c.test", "https://a.test"]
               and listed[0]["label"] == "d.test")
