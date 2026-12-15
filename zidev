@@ -80,7 +80,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.34"
+VERSION = "0.1.35"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -1516,6 +1516,18 @@ def publish_status(zid):
         log(f"status page {zid}: publishing failed: {r.stderr.strip()[-300:]}")
 
 
+STATUS_EVERY_S = float(os.environ.get("ZIDEV_STATUS_EVERY_S", 60))  # ZL9: at most this often while a session works
+
+
+def status_behind(zid, transcript):
+    """ZL9: the session said more since its status page was last made, and the last run is a while ago."""
+    ran = mtime(f"{STATUS_PAGES}/{zid}/ran")
+    said = transcript and mtime(transcript)
+    if not os.path.isdir(f"{STATUS_PAGES}/{zid}") or not said:
+        return False
+    return not ran or (said > ran and time.time() - ran / 1e9 >= STATUS_EVERY_S)
+
+
 def cmd_status_run(zid):
     """ZL9: run the helper, then publish; again while turns finished meanwhile. One run at a time: the others
     wait for the lock and then find nothing left to do."""
@@ -1527,6 +1539,7 @@ def cmd_status_run(zid):
         fcntl.flock(lock, fcntl.LOCK_EX)
         while os.path.exists(f"{folder}/again"):
             os.remove(f"{folder}/again")
+            open(f"{folder}/ran", "w").close()
             if run_status_helper(zid):
                 publish_status(zid)
 
@@ -6228,6 +6241,12 @@ class Sidebar:
         if pid.isdigit() and can == "1":  # its pane process knows standby (not one from before it, until R)
             go_standby(self.my_id, int(pid))
 
+    def keep_status_current(self):
+        """ZL9: its own session's status page made again when the session said more (also if a Stop hook got lost)."""
+        if self.my_id and status_behind(self.my_id, self.status.get(self.my_id, {}).get("transcript")):
+            open(f"{STATUS_PAGES}/{self.my_id}/ran", "w").close()  # not started twice before the run marks it
+            run_status_soon(self.my_id)
+
     def wake_mine(self):
         """Shown with its Claude in front: its session in standby resumes."""
         if self.status.get(self.my_id, {}).get("state") != "standby" or time.time() - self.woken < 5:
@@ -6250,10 +6269,12 @@ class Sidebar:
             if not self.asks():  # ZI96: drawn so, a switch here shows the bar on what is shown at once
                 self.select_shown()
             self.maybe_standby()
+            self.keep_status_current()
             return
         self.focused, shown, self.visible = flags[2] == "1", self.visible, True
         self.load(snap)
         self.wake_mine()
+        self.keep_status_current()
         if not shown or self.asks() != self.asked:  # ZI32: shown for a question, hidden again after it
             self.fix_width()
         if self.focused and not self.asks() and self.scr.getmaxyx()[1] == 1:  # hidden, it takes no keys
@@ -6686,7 +6707,7 @@ def cmd_selftest(args=()):
     os.chmod(f"{root}/opencode", 0o755)
     sock = f"zidev-selftest-{os.getpid()}"
     env = {**os.environ, "ZIDEV_HOME": home, "ZIDEV_SOCKET": sock, "ZIDEV_CLAUDE": fake, "ZIDEV_QWEN": f"{root}/qwen", "ZIDEV_OPENCODE": f"{root}/opencode",
-           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill", "ZIDEV_STYLES_DIR": f"{root}/styles",
+           "ZIDEV_SELF": SELF, "ZIDEV_TEST_CID": "cid-1", "ZIDEV_NOTIFY": "0", "ZIDEV_PROJECTS": f"{root}/cprojects", "ZIDEV_STANDBY_CHECK_S": "1", "ZIDEV_STATUS_EVERY_S": "1", "ZIDEV_PUBLISH": f"{root}/publish", "ZIDEV_GUESS": f"{root}/guess", "ZIDEV_SKILL_DIR": f"{root}/skill", "ZIDEV_STYLES_DIR": f"{root}/styles",
            "ZIDEV_OPENER": browser, "ZIDEV_COPY": f"{root}/copy", "ZIDEV_PASTE": f"{root}/paste", "ZIDEV_TELL_APP": f"{root}/tell",
            "TODO_HOME": f"{root}/todo-home"}
     env.pop("TMUX", None)
@@ -8428,6 +8449,13 @@ esac
                   and "Status of the work" in open(f"{home}/helper-input").read())
             check("ZL9: the published page reloads itself when it changes",
                   open(f"{root}/published.html").read().count('id="zidev-status-reload"') == 1)
+            talk = f"{root}/status-talk.jsonl"
+            z("hook", stdin=json.dumps({"hook_event_name": "Notification", "transcript_path": talk}), extra={"ZIDEV_ID": zs})
+            time.sleep(1.2)  # the last run is a while ago
+            with open(talk, "w") as f:
+                f.write(json.dumps({"type": "user", "message": {"content": "item 8 is done"}}) + "\n")
+            check("ZL9: the session said more, no Stop: its sidebar has the page made again",
+                  wait(lambda: published().count("--local") == 4, 20) and "item 8 is done" in open(f"{home}/helper-input").read())
         if part("doctor"):
             check("doctor runs", "tools" in z("doctor").stdout)
             os.makedirs(f"{root}/brokenbin", exist_ok=True)
