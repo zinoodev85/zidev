@@ -62,4 +62,4 @@ Check the reply against this list and fix it first:
 
 14. **People on top, AI below.** From about 15 lines, or whenever the text goes to other people (merge request comments, issues, handoffs), write two parts under real headings, with a line (`---`) between them:
     - **For people:** very easy to read. "In short" as one-line points. Then one heading "1. …" per decision, with its options. A picture of the situation where it helps: about 15 words, shapes, colours and counts tell it, in the `artifact` look; where Markdown can not draw it, it goes in as an image.
-    - **For AI agents:** every detail an agent needs, not shortened. Context (repo, commit, merge requests, who decides), then each case with what happens, ids, file links and the key code, then what is done and what is still open.
+    - **For AI agents:** folded, so people see only their part: `<details><summary>For AI agents</summary>` … `</details>`. Every detail an agent needs, not shortened. Context (repo, commit, merge requests, who decides), then each case with what happens, ids, file links and the key code, then what is done and what is still open.
