@@ -287,6 +287,9 @@ Editor has the usual mac keys: cmd-x / c / v, cmd-f, cmd-a, cmd-s, cmd-z / cmd-s
 ZI47 **No line numbers.**
 No line numbers by default (viewer, editor, changes); l shows them (alt-l in the editor).
 
+ZI106 **Changes only: c.**
+In the preview of a file (code or markdown), c shows only the parts changed against master; c again shows the whole file.
+
 ## Keys and mouse
 
 ZI48 **Word and line keys everywhere.**

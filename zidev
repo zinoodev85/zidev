@@ -76,7 +76,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.29"
+VERSION = "0.1.30"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -3253,7 +3253,8 @@ LESSKEYS = "#command\n^] quit\nq noaction\nQ noaction\nZZ noaction\n#line-edit\n
 
 def page_file(path, line=None, env=None):
     """A file in less until esc: markdown rendered (glow), code highlighted (bat) with the branch's changes;
-    e edits it (micro, at the line) and shows it again, l shows / hides line numbers where you are."""
+    e edits it (micro, at the line) and shows it again, l shows / hides line numbers where you are,
+    c shows only the parts changed on the branch / the whole file again (ZI106)."""
     if os.path.isdir(path):  # a folder: its tree, two levels
         tree = subprocess.run(["eza", "--tree", "-L", "2", "--color=always", "--group-directories-first",
                                "--git-ignore", path], capture_output=True) if shutil.which("eza") else None
@@ -3263,17 +3264,17 @@ def page_file(path, line=None, env=None):
         until_resized(lambda: pager(listing, ["-X", "-Ps" + view_prompt(path, "esc close  /search")], env))
         return
     md = is_markdown(path)
-    env = {**(env or micro_env()), "LESSKEY_CONTENT": LESSKEYS + "#command\ne quit e\n" + ("" if md else "l quit l\n")}
-    prompt = "-Ps" + view_prompt(path, "esc close  e edit  " + ("" if md else "l lines  ") + "/search")
-    numbers, top, text, origin = False, None, [], []  # origin: the file line of each screen row
+    env = {**(env or micro_env()), "LESSKEY_CONTENT": LESSKEYS + "#command\ne quit e\nc quit c\n" + ("" if md else "l quit l\n")}
+    keys = lambda: "esc close  e edit  " + ("" if md else "l lines  ") + ("c whole file  " if changes else "c changes  ") + "/search"
+    numbers, changes, top, text, origin = False, False, None, [], []  # origin: the file line of each screen row
     first = int(line.split(":")[0]) if line else None  # of lines 16:23: the first
 
     def page():
+        prompt = "-Ps" + view_prompt(path, keys())
         if md:
-            text[:] = [subprocess.run(["glow", "-s", THEME["glow"], "-w", str(max(20, columns() - 4)), path],
-                                      capture_output=True, env=env).stdout.decode(errors="replace")]
+            text[:] = [glow_markdown(path, changes=changes, env=env)]
             return pager(text[0].encode(), ["-X", prompt], env)
-        shown, origin[:] = render_file(path, line, numbers)
+        shown, origin[:] = render_file(path, line, numbers, changes)
         text[:] = shown.split("\n")
         row = lambda n: origin.index(n) + 1 if n in origin else 1  # a long line takes several rows
         at = [f"+{row(top)}g", "-j1"] if top else ["-j.3", f"+{row(first)}g"] if first else []
@@ -3285,11 +3286,27 @@ def page_file(path, line=None, env=None):
         if status == 108:  # l
             top, numbers = origin[top_line(text) - 1], not numbers
             continue
+        if status == 99:  # c
+            changes, top = not changes, None if md else origin[top_line(text) - 1]
+            continue
         if status != 101:
             return
         if not md:  # the editor opens where you are; the viewer comes back there
             top = origin[top_line(text) - 1]
         subprocess.call(["micro", f"+{top or first or 1}", path], env=env)
+
+
+def glow_markdown(path, changes, env):
+    """A markdown file rendered by glow at the pane's width; changes: only its changed parts (ZI106)."""
+    width = str(max(20, columns() - 4))
+    if not changes:
+        return subprocess.run(["glow", "-s", THEME["glow"], "-w", width, path],
+                              capture_output=True, env=env).stdout.decode(errors="replace")
+    text = changed_markdown(path)
+    if text is None:
+        return "\n  \033[2mno changes\033[0m\n"
+    return subprocess.run(["glow", "-s", THEME["glow"], "-w", width, "-"], input=text.encode(),
+                          capture_output=True, env=env).stdout.decode(errors="replace")
 
 
 def top_line(lines):
@@ -3420,10 +3437,94 @@ def branch_marks(path):
     return marks, name
 
 
-def render_file(path, line=None, numbers=False):
+CHANGE_CONTEXT = 3  # ZI106: lines shown around each change in the changes-only view
+
+
+def near_changes(marks, count):
+    """The file lines (1..count) within CHANGE_CONTEXT of a change."""
+    near = set()
+    for n in marks:
+        near.update(range(max(1, n - CHANGE_CONTEXT), min(count, n + CHANGE_CONTEXT) + 1))
+    return near
+
+
+def skipped_row(count):
+    """The gray row standing for count lines the changes-only view leaves out."""
+    return f"\033[2m  ⋯ {count} line{'s' if count != 1 else ''}\033[0m"
+
+
+def only_changes(rows, origin, marks):
+    """ZI106: of rendered rows (and the file line of each), those near a change; a gray row per gap."""
+    near = near_changes(marks, max(origin, default=0))
+    if not near:
+        return ["\033[2m  no changes\033[0m"], [1]
+    kept, kept_origin, gap = [], [], []
+    for row, n in zip(rows, origin):
+        if n not in near:
+            gap.append(n)
+            continue
+        if gap:
+            kept.append(skipped_row(len(set(gap))))
+            kept_origin.append(gap[0])
+            gap = []
+        kept.append(row)
+        kept_origin.append(n)
+    if gap:
+        kept.append(skipped_row(len(set(gap))))
+        kept_origin.append(gap[0])
+    return kept, kept_origin
+
+
+def markdown_blocks(lines):
+    """(first, last) line numbers (1-based) of each block of a markdown text: a heading, a paragraph,
+    a list, a table, a fenced code block (blank lines inside it too)."""
+    blocks, start, fenced = [], None, False
+    for n, text in enumerate(lines, 1):
+        fence = text.lstrip().startswith(("```", "~~~"))
+        if fenced or fence:
+            start = start or n
+            fenced = fenced != fence  # a fence line opens or closes
+            continue
+        if not text.strip() or text.startswith("#"):
+            if start:
+                blocks.append((start, n - 1))
+            start = None
+            if text.startswith("#"):
+                blocks.append((n, n))
+            continue
+        start = start or n
+    if start:
+        blocks.append((start, len(lines)))
+    return blocks
+
+
+def changed_markdown(path):
+    """ZI106: a markdown file's changed blocks, each under the heading it belongs to; "⋯" where
+    blocks are left out. None when nothing changed."""
+    marks = branch_marks(path)[0]
+    with open(path, errors="replace") as f:
+        lines = f.read().split("\n")
+    out, heading, shown_heading, skipped = [], None, None, False
+    for first, end in markdown_blocks(lines):
+        is_heading = lines[first - 1].startswith("#")
+        if is_heading:
+            heading = first
+        if not any(first <= n <= end for n in marks):
+            skipped = skipped or not is_heading
+            continue
+        if out and skipped:
+            out.append("*⋯*")
+        if heading and heading != shown_heading and not is_heading:
+            out.append(lines[heading - 1])
+        shown_heading, skipped = heading, False
+        out.append("\n".join(lines[first - 1:end]))
+    return "\n\n".join(out) if out else None
+
+
+def render_file(path, line=None, numbers=False, changes=False):
     """A code file for less: line numbers (when asked), branch-change marks (like an editor gutter) and
     the highlighted code; a long line folds under its own indentation, right of the gutter.
-    The text and the file line of each of its rows."""
+    changes: only the parts near a change (ZI106). The text and the file line of each of its rows."""
     width = columns()
     marks, base = branch_marks(path)
     digits = len(str(sum(1 for _ in open(path, "rb")))) + 1 if numbers else 0
@@ -3449,6 +3550,8 @@ def render_file(path, line=None, numbers=False):
             else:
                 out.append(f"{' ' * len(ansi.sub('', number))}  {part}")
             origin.append(n)
+    if changes:
+        out, origin = only_changes(out, origin, marks)
     return "\n".join(out) + "\n", origin
 
 
@@ -3719,7 +3822,8 @@ def joined_run(rows, y, run, width):
     return text, last
 
 
-CODE_COLORS = ("38;2;87;105;247", "34")  # the dark blue Claude shows inline code in; plain blue
+# the blues Claude shows inline code in (its themes' "permission" color, also in zidev.app's ZI107 list); plain blue
+CODE_COLORS = ("38;2;87;105;247", "38;2;87;105;255", "38;2;51;102;255", "38;2;177;185;249", "34")
 
 
 def code_from(rows, y, x, width):
@@ -6562,6 +6666,9 @@ def cmd_selftest():
               and bang_at(wrapped, 3, 4, 28) is None)
         edge = [f"  {blue}! S=/private/tmp/xyzab; sed", f"\033[39m  {blue}-e 's#a#b#' f.sh\033[39m"]
         code_rows = [f"  an {blue}opencode auth", f"\033[39m  {blue}import --now\033[39m then"]
+        check("ZI100: Claude's other inline-code blues count too",
+              code_at([f"  an \033[38;2;51;102;255mzidev kill\033[39m now"], 0, 8, 40) == "zidev kill"
+              and code_at([f"  an \033[38;2;177;185;249mzidev kill\033[39m now"], 0, 8, 40) == "zidev kill")
         check("ZI100: a dark blue text wrapped over rows: all of it, from either row; plain text: none",
               code_at(code_rows, 0, 8, 22) == code_at(code_rows, 1, 4, 22) == "opencode auth import --now"
               and code_at(code_rows, 0, 3, 22) is None and code_at(code_rows, 1, 16, 22) is None)
@@ -6675,6 +6782,26 @@ def cmd_selftest():
         check("ZI42: a green + on added and changed lines, a red - where lines were removed, no background",
               shown[9].split() == ["+", "11"] and shown[5].split() == ["-", "6"] and shown[0].split() == ["1"]
               and "\033[32m+" in raw[9] and "\033[31m-" in raw[5] and "\033[48" not in raw[9])
+        plain = f"{root}/plain"  # a repo on main: the base is HEAD, only uncommitted changes count
+        os.makedirs(plain)
+        subprocess.run([*g, "-C", plain, "init", "-q", "-b", "main"], check=True)
+        with open(f"{plain}/b.ts", "w") as f:
+            f.write("".join(f"line{n}\n" for n in range(1, 31)))
+        with open(f"{plain}/doc.md", "w") as f:
+            f.write("# Doc\n\nIntro.\n\n## One\n\nFirst para.\n\nSecond para.\n\n## Two\n\nThird para.\n\nFourth para.\n")
+        for c in (["add", "b.ts", "doc.md"], ["commit", "-qm", "b"]):
+            subprocess.run([*g, "-C", plain, *c], check=True)
+        with open(f"{plain}/b.ts", "w") as f:
+            f.write("".join(f"line{n}\n" if n != 20 else "changed\n" for n in range(1, 31)))
+        with open(f"{plain}/doc.md", "w") as f:
+            f.write("# Doc\n\nIntro.\n\n## One\n\nFirst para.\n\nSecond para, changed.\n\n## Two\n\nThird para.\n\nFourth para, changed.\n")
+        shown, origin = render_file(f"{plain}/b.ts", changes=True)
+        rows = [r.strip() for r in re.sub(r"\033\[[0-9;]*m", "", shown).split("\n")[:-1]]
+        check("ZI106: c in the preview: only the lines near a change, a gray row per gap; rows keep their file line",
+              rows == ["⋯ 16 lines", "line17", "line18", "line19", "+ changed", "line21", "line22", "line23", "⋯ 7 lines"]
+              and origin == [1, 17, 18, 19, 20, 21, 22, 23, 24])
+        check("ZI106: c in a markdown preview: the changed blocks under their headings, ⋯ where some are left out",
+              changed_markdown(f"{plain}/doc.md") == "## One\n\nSecond para, changed.\n\n*⋯*\n\n## Two\n\nFourth para, changed.")
         with open(f"{root}/long.py", "w") as f:
             f.write("def f():\n    x = [" + ", ".join(f"item_{i}" for i in range(40)) + "]\n    return x\n")
         shown, origin = render_file(f"{root}/long.py")
