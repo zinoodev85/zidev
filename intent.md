@@ -119,6 +119,21 @@ Each session has its own set of links; the other sessions of its project do not 
 ZL5 **I can remove links.**
 I can remove a link from a session. A todo's link removed only hides in zidev; the todo file stays as it is.
 
+ZL6 **Last 3 opened links.**
+The last 3 links I opened from a session always show up as its links.
+
+ZL7 **Status link under Claude's prompt.**
+Each session has a status link in Claude's bottom line, which was empty.
+
+ZL8 **Status page made on the first click.**
+The first click makes the session's status page with the artifact skill's status template.
+
+ZL9 **Status page kept up to date.**
+A background session keeps the status page up to date; the open page updates by itself.
+
+ZL10 **Status page opens next to Claude.**
+A click on the status link opens the page in the browser next to Claude.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

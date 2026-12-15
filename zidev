@@ -32,6 +32,7 @@ right. Claude Code hooks report each session's status to ~/.zidev/status.
   zidev open FILE[:LINE] [--tab]   (inside zidev) show a file in the preview, or as a tab
   zidev open URL [--tab]   (inside zidev) show a page in zidev.app's browser next to Claude, or as a tab
   zidev link URL ["label"]   (inside zidev) list a link of the task (ticket, MR, mail, artifact) under its session
+  zidev statusline   (Claude's status line in a session) your own status line, then the session's status link
 """
 
 import calendar
@@ -74,6 +75,7 @@ CONFIG = f"{HOME}/config.json"
 VIEW = f"{HOME}/view.json"  # the sidebar's cursor and scroll, the same in every window
 SWITCHED = f"{HOME}/switched"  # touched by tmux hooks when a window, pane or client changes: wakes the sidebars
 HOOK_SETTINGS = f"{HOME}/claude-settings.json"
+STATUS_PAGES = f"{HOME}/status-pages"  # ZL8: per session: its status page, its helper's Claude id, the run lock
 LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
@@ -145,7 +147,7 @@ def move_project_links(d):
 
 def forget_links(d, zid):
     """ZL4: a session's links go with it."""
-    for key in ("links", "links_hidden"):
+    for key in ("links", "links_hidden", "links_recent"):
         d.get(key, {}).pop(zid, None)
     d["links_open"] = [key for key in d["links_open"] if key != zid]
 
@@ -208,8 +210,31 @@ def setup_dirs():
     for d in (HOME, STATUS_DIR, SEEN_DIR, ANCHOR):
         os.makedirs(d, exist_ok=True)
     hook = {"type": "command", "command": shlex.join(self_argv("hook")), "timeout": 5}
+    own = read_json(f"{claude_config()}/settings.json", {}).get("statusLine") or {}
+    status_line = {**own, "type": "command", "command": shlex.join(self_argv("statusline"))}  # ZL7
     # ZI95: no spinner animation; it redraws a few times a second, shown or not
-    write_json(HOOK_SETTINGS, {"hooks": {e: [{"hooks": [hook]}] for e in HOOK_EVENTS}, "prefersReducedMotion": True})
+    write_json(HOOK_SETTINGS, {"hooks": {e: [{"hooks": [hook]}] for e in HOOK_EVENTS}, "prefersReducedMotion": True,
+                               "statusLine": status_line})
+
+
+def claude_config():
+    """Claude's own settings folder."""
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+
+
+def cmd_statusline():
+    """ZL7: Claude's bottom lines in a zidev session: the user's own status line, then the status link."""
+    data = sys.stdin.read()
+    own = read_json(f"{claude_config()}/settings.json", {}).get("statusLine") or {}
+    if own.get("type") == "command" and own.get("command"):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            out = subprocess.run(own["command"], shell=True, input=data, capture_output=True, text=True,
+                                 timeout=5).stdout
+            if out.strip():
+                print(out.rstrip("\n"))
+    zid = os.environ.get("ZIDEV_ID")
+    if zid:
+        print(f"\033[2m◉ status\033[0m {status_url(zid)}")
 
 
 def log(msg):
@@ -1215,6 +1240,7 @@ def close_session(zid, by="?"):
     for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
         with contextlib.suppress(OSError):
             os.remove(path)
+    shutil.rmtree(f"{STATUS_PAGES}/{zid}", ignore_errors=True)  # ZL8: the published page stays
     wid = session_windows().get(zid)
     if wid:
         tabs = all_tabs()
@@ -1310,18 +1336,175 @@ def cmd_link(args):
         links = d.setdefault("links", {}).setdefault(zid, [])
         links[:] = [link for link in links if link["url"] != url]  # each once: a new label replaces the old
         links.append({"url": url, "label": label})
-        hidden = d.get("links_hidden", {}).get(zid, [])
-        if url in hidden:  # removed before (ZL5): back
-            hidden.remove(url)
+        unhide_link(d, zid, url)
     print(f"{label} → {title_of(session, read_status(zid))}")
 
 
-def remove_link(zid, url):
-    """ZL5: a link off its session. One zidev link added is gone; one from its todo stays hidden (the todo
-    file is not changed)."""
+def unhide_link(d, zid, url):
+    """A link removed before (ZL5) comes back when it is added or opened again."""
+    hidden = d.get("links_hidden", {}).get(zid, [])
+    if url in hidden:
+        hidden.remove(url)
+
+
+RECENT_LINKS = 3  # ZL6: how many links opened last a session lists
+
+
+def recent_with(recent, url):
+    """ZL6: the links opened last, url now first; at most RECENT_LINKS."""
+    label = re.sub(r"^https?://(www\.)?", "", url)
+    return ([{"url": url, "label": label}] + [link for link in recent if link["url"] != url])[:RECENT_LINKS]
+
+
+def note_opened(zid, url):
+    """ZL6: a web link opened from a session: among its links, as one of the last opened."""
+    if not zid:
+        return
     with edit_state() as d:
-        added = d.get("links", {}).get(zid, [])
-        added[:] = [link for link in added if link["url"] != url]
+        recent = d.setdefault("links_recent", {})
+        recent[zid] = recent_with(recent.get(zid, []), url)
+        unhide_link(d, zid, url)
+
+
+def opening_link(zid, url):
+    """A web link opened from a session: its status page made first when it is its status link (ZL8), then
+    among its last opened links (ZL6)."""
+    if zid and url == status_url(zid):
+        start_status(zid)
+    note_opened(zid, url)
+
+
+def status_slug(zid):
+    return f"zidev-status-{zid[:8]}"
+
+
+def status_url(zid):
+    """ZL7: where a session's status page is published (publish-artifact --local, through puma-dev)."""
+    return f"https://artifacts.local.de/{status_slug(zid)}/"
+
+
+STATUS_BEING_MADE = """<!doctype html><meta charset="utf-8"><title>Status</title>
+<body style="font: 16px -apple-system, sans-serif; padding: 3em; color: #666">
+<p>The status page is being made. It shows here by itself in a minute or two.</p></body>
+"""
+
+STATUS_RELOAD = """<script id="zidev-status-reload">
+// zidev (ZL9): an open copy reloads once the published page changes
+(async () => {
+  const read = () => fetch(location.href, {cache: "no-store"}).then(r => r.ok ? r.text() : null).catch(() => null);
+  const first = await read();
+  setInterval(async () => {
+    const now = await read();
+    if (first && now && now !== first) location.reload();
+  }, 5000);
+})();
+</script>
+"""
+
+STATUS_FIRST = """Use the artifact skill, status template, to make a status page for the work done in a Claude Code \
+session. Its transcript: {transcript} (JSON lines, newest at the end; read the end first, it can be long). \
+Its folder: {cwd}; read the repo there for facts.
+Rules for this page, over the skill's own: write the page only to {page}. Do not publish it, do not start the \
+live server or the waiter, do not run zidev. zidev publishes the file when you end, and runs you again after each \
+turn the session finishes. Answer with one line."""
+
+STATUS_AGAIN = """The session went on. Read its transcript {transcript} again from where you stopped, and bring \
+{page} up to date as the status template says. Same rules: only write the page; no publishing, no server, \
+no zidev. Answer with one line."""
+
+
+def start_status(zid):
+    """ZL8: the first time: a "being made" page published at once, then the helper makes the real one."""
+    folder = f"{STATUS_PAGES}/{zid}"
+    if os.path.isdir(folder):
+        return
+    os.makedirs(folder)
+    with open(f"{folder}/index.html", "w") as f:
+        f.write(STATUS_BEING_MADE)
+    publish_status(zid)
+    run_status_soon(zid)
+
+
+def run_status_soon(zid):
+    """ZL9: the helper runs in the background (zidev status-run); the caller does not wait for it."""
+    subprocess.Popen(self_argv("status-run", zid), start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def publisher():
+    """publish-artifact: on PATH, else the newest one the plugins have."""
+    found = os.environ.get("ZIDEV_PUBLISH") or shutil.which("publish-artifact")
+    plugins = glob.glob(os.path.expanduser("~/.claude/plugins/cache/*/*/*/bin/publish-artifact"))
+    return found or max(plugins, key=os.path.getmtime, default=None)
+
+
+def publish_status(zid):
+    """ZL9: the page file published locally, with the script that reloads open copies when it changes."""
+    page = f"{STATUS_PAGES}/{zid}/index.html"
+    with open(page, encoding="utf-8") as f:
+        html = f.read()
+    if 'id="zidev-status-reload"' not in html:
+        with open(page, "a", encoding="utf-8") as f:
+            f.write(STATUS_RELOAD)
+    publish = publisher()
+    if not publish:
+        log("status page: publish-artifact not found")
+        return
+    r = subprocess.run([publish, "--local", page, status_slug(zid), "--project", "zidev", "--type", "status"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        log(f"status page {zid}: publishing failed: {r.stderr.strip()[-300:]}")
+
+
+def cmd_status_run(zid):
+    """ZL9: run the helper, then publish; again while turns finished meanwhile. One run at a time: the others
+    wait for the lock and then find nothing left to do."""
+    folder = f"{STATUS_PAGES}/{zid}"
+    if not os.path.isdir(folder):
+        return
+    open(f"{folder}/again", "w").close()
+    with open(f"{folder}/lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        while os.path.exists(f"{folder}/again"):
+            os.remove(f"{folder}/again")
+            if run_status_helper(zid):
+                publish_status(zid)
+
+
+def run_status_helper(zid):
+    """ZL9: the status helper: Claude on Sonnet, outside zidev, writing the session's status page. The first run
+    makes the page, later runs continue its own Claude session. False when it did not run through."""
+    s, folder = session_of(zid), f"{STATUS_PAGES}/{zid}"
+    if not s:
+        return False
+    page, helper = f"{folder}/index.html", read_json(f"{folder}/helper.json", {})
+    words = {"transcript": read_status(zid).get("transcript") or "(not known yet)", "cwd": s["cwd"], "page": page}
+    args = [claude_bin(), "-p", "--model", "sonnet", "--output-format", "json", "--add-dir", folder,
+            "--allowedTools", "Read,Glob,Grep,Write,Edit,Skill"]
+    prompt = STATUS_FIRST.format(**words)
+    if helper.get("claude_id"):
+        args += ["--resume", helper["claude_id"]]
+        prompt = STATUS_AGAIN.format(**words)
+    env = {k: v for k, v in os.environ.items() if k not in ("ZIDEV_ID", "TMUX_PANE")}  # not a zidev session
+    try:
+        r = subprocess.run(args, cwd=s["cwd"], env=env, input=prompt, capture_output=True, text=True, timeout=1200)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"status page {zid}: the helper failed: {e}")
+        return False
+    with contextlib.suppress(ValueError, AttributeError):
+        cid = json.loads(r.stdout).get("session_id")
+        if cid:
+            write_json(f"{folder}/helper.json", {"claude_id": cid})
+    return r.returncode == 0
+
+
+def remove_link(zid, url):
+    """ZL5: a link off its session. One zidev link added or opened last is gone; one from its todo stays hidden
+    (the todo file is not changed)."""
+    with edit_state() as d:
+        for key in ("links", "links_recent"):
+            listed = d.get(key, {}).get(zid, [])
+            listed[:] = [link for link in listed if link["url"] != url]
         hidden = d.setdefault("links_hidden", {}).setdefault(zid, [])
         if url not in hidden:
             hidden.append(url)
@@ -1552,6 +1735,7 @@ def remove_project(cwd):
         for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
             with contextlib.suppress(OSError):
                 os.remove(path)
+        shutil.rmtree(f"{STATUS_PAGES}/{zid}", ignore_errors=True)
     stop_project(cwd, set(zids))
 
 
@@ -4195,8 +4379,10 @@ def open_hit(pane, hit):
     elif path == "commit":
         show_commit(zid, *line)
     elif path == "url" and clicked_in_app():  # ZI111: in zidev's browser, next to the session's Claude
+        opening_link(zid, line)
         toggle_split(pane, "webbar", line)
     elif path == "url":
+        opening_link(zid, line)
         subprocess.Popen([OPENER, line], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif path:
         show_file(zid, pane, path, line)
@@ -4259,6 +4445,8 @@ def cmd_open(args):
     if not names or not zid:
         sys.exit("usage (inside zidev): zidev open FILE[:LINE] | URL [--tab]")
     url = web_address(names[0])
+    if url:
+        opening_link(zid, url)
     if url and "--tab" in args:
         new_tab(zid, "web", file=url)
         return
@@ -4659,6 +4847,8 @@ def cmd_hook():
         st0 = read_json(f"{STATUS_DIR}/{zid}.json", {})
         st0["bg"] = open_background(ev.get("transcript_path") or st0.get("transcript"))  # ZI104
         write_json(f"{STATUS_DIR}/{zid}.json", st0)
+        if os.path.isdir(f"{STATUS_PAGES}/{zid}"):  # ZL9: its status page brought up to date
+            run_status_soon(zid)
     elif name == "StopFailure":
         state, detail = "error", str(ev.get("error") or ev.get("message") or "failed")
     elif name == "SessionEnd":
@@ -5001,14 +5191,16 @@ class Sidebar:
 
     def links_of(self, s, todo):
         """ZL4: a session's links: its project's todo's (ZL2) when todo is set (its first session), then the ones
-        zidev link added in it (ZL3); each once, not its MR when the MR row shows it, not the removed ones (ZL5)."""
+        zidev link added in it (ZL3), then the ones opened last (ZL6); each once, not its MR when the MR row shows
+        it, not the removed ones (ZL5)."""
         mr = self.data.get("to_merge", {}).get(s["cwd"])
         seen = set(self.data.get("links_hidden", {}).get(s["id"], []))
         if mr:
             seen.add(mr)
         todo_links = self.todo_links.get(os.path.realpath(s["cwd"]), []) if todo else []
         links = []
-        for link in todo_links + self.data.get("links", {}).get(s["id"], []):
+        added = self.data.get("links", {}).get(s["id"], [])
+        for link in todo_links + added + self.data.get("links_recent", {}).get(s["id"], []):
             if link["url"] not in seen:
                 seen.add(link["url"])
                 links.append(link)
@@ -6045,6 +6237,7 @@ def cmd_sidebar():
 FAKE_CLAUDE = """#!/bin/sh
 # stands in for claude: records its arguments, reports hook events like the real one
 echo "$@" >> "$ZIDEV_HOME/claude-args"
+case " $* " in *" -p "*) echo "$ZIDEV_ID" > "$ZIDEV_HOME/helper-zidev-id"; echo '{"session_id": "helper-cid"}'; exit 0;; esac
 echo "$CLAUDE_CODE_NO_FLICKER" > "$ZIDEV_HOME/claude-flicker"
 echo "fake claude $*"
 printf '{"hook_event_name":"SessionStart","session_id":"%s"}' "$ZIDEV_TEST_CID" | "$ZIDEV_SELF" hook
@@ -6843,6 +7036,14 @@ def cmd_selftest():
               wait(lambda: sides()[-2:] == ["claude", "webbar"])
               and t("show", "-pv", "-t", pane_of("webbar"), "@zidev_file") == "http://localhost:5173")
         check("ZI108: zidev.app is told when the layout changes", wait(lambda: "zidev.layout" in told()))
+        recent = lambda: [x["url"] for x in read_json(f"{home}/sessions.json", {}).get("links_recent", {}).get(zid, [])]
+        check("ZL6: zidev open URL: the page among its session's links", recent() == ["http://localhost:5173"])
+        listed = []
+        for url in ("https://a.test", "https://b.test", "https://a.test", "https://c.test", "https://d.test"):
+            listed = recent_with(listed, url)
+        check("ZL6: only the last 3, newest first",
+              [x["url"] for x in listed] == ["https://d.test", "https://c.test", "https://a.test"]
+              and listed[0]["label"] == "d.test")
         z("tab", "webbar", pane_of("claude"))
         wait(lambda: "webbar" not in sides())
         z("tab", "webbar", pane_of("claude"))
@@ -6866,6 +7067,8 @@ def cmd_selftest():
                              .get(os.path.realpath(proj), []) if x["kind"] == "web"]
         check("ZI109: zidev open URL --tab: a browser tab with that page, saved",
               wait(lambda: main() == "web") and wait(lambda: saved_web() == ["https://example.com/a"]))
+        with edit_state_at(home) as d:  # the pages opened above off its links again: the rows below stay where they were
+            d.get("links_recent", {}).pop(zid, None)
         z("web-seen", pane_of("web"), "https://example.com/b", "Example B")
         check("ZI108: the page's title names the tab",
               t("show", "-pv", "-t", pane_of("web"), "@zidev_label") == "Example B"
@@ -8062,6 +8265,33 @@ esac
               f"/api/session/ses_{zid11}/interrupt" in posts and "/api/session/ses_child/interrupt" in posts
               and "ses_other/interrupt" not in posts)
         os.remove(f"{home}/opencode-active")
+        # ZL7-ZL10: the session's status link and page
+        os.makedirs(f"{root}/claude-config")
+        write_json(f"{root}/claude-config/settings.json", {"statusLine": {"type": "command", "command": "cat; echo"}})
+        line = lambda **extra: re.sub(r"\033\[[0-9;]*m", "", z("statusline", stdin="own-line",
+                                                               extra={"CLAUDE_CONFIG_DIR": f"{root}/claude-config", **extra}).stdout)
+        check("ZL7: zidev statusline: the user's line, then the status link",
+              line(ZIDEV_ID=zid) == f"own-line\n◉ status https://artifacts.local.de/zidev-status-{zid[:8]}/\n")
+        check("ZL7: outside a session: only the user's line", line(ZIDEV_ID="") == "own-line\n")
+        with open(f"{root}/publish", "w") as f:  # stands in for publish-artifact: records what it publishes
+            f.write(f"#!/bin/sh\necho \"$*\" >> {root}/published\ncp \"$2\" {root}/published.html\n")
+        os.chmod(f"{root}/publish", 0o755)
+        claude = pane_of("claude")
+        zs = t("display", "-p", "-t", claude, "#{@zidev_owner}") or t("display", "-p", "-t", claude, "#{@zidev_id}")
+        z("open", f"https://artifacts.local.de/zidev-status-{zs[:8]}/", extra={"TMUX_PANE": claude, "ZIDEV_PUBLISH": f"{root}/publish"})
+        published = lambda: open(f"{root}/published").read() if os.path.exists(f"{root}/published") else ""
+        check("ZL8: opening the status link: a page there at once, the helper starts on Sonnet",
+              f"zidev-status-{zs[:8]} --project zidev --type status" in published()
+              and "being made" in open(f"{root}/published.html").read()
+              and wait(lambda: "-p --model sonnet" in open(f"{home}/claude-args").read())
+              and wait(lambda: read_json(f"{home}/status-pages/{zs}/helper.json", {}).get("claude_id") == "helper-cid")
+              and open(f"{home}/helper-zidev-id").read().strip() == "")
+        z("hook", stdin=json.dumps({"hook_event_name": "Stop"}), extra={"ZIDEV_ID": zs, "ZIDEV_NOTIFY": "log", "ZIDEV_PUBLISH": f"{root}/publish"})
+        check("ZL9: a finished turn runs the helper again, resumed",
+              wait(lambda: "--resume helper-cid" in open(f"{home}/claude-args").read())
+              and wait(lambda: published().count("--local") == 3))
+        check("ZL9: the published page reloads itself when it changes",
+              open(f"{root}/published.html").read().count('id="zidev-status-reload"') == 1)
         check("doctor runs", "tools" in z("doctor").stdout)
         os.makedirs(f"{root}/brokenbin", exist_ok=True)
         with open(f"{root}/brokenbin/bat", "w") as f:  # as bat was when Homebrew moved a library it links
@@ -8167,6 +8397,10 @@ def main():
         cmd_web()
     elif cmd == "web-seen":  # zidev.app: a page went to another address
         cmd_web_seen(*args[1:4])
+    elif cmd == "statusline":
+        cmd_statusline()
+    elif cmd == "status-run":
+        cmd_status_run(args[1])
     elif cmd == "link":
         cmd_link(args[1:])
     elif cmd == "preview":
