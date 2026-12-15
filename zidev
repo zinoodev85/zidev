@@ -1401,16 +1401,76 @@ STATUS_RELOAD = """<script id="zidev-status-reload">
 </script>
 """
 
-STATUS_FIRST = """Use the artifact skill, status template, to make a status page for the work done in a Claude Code \
-session. Its transcript: {transcript} (JSON lines, newest at the end; read the end first, it can be long). \
-Its folder: {cwd}; read the repo there for facts.
-Rules for this page, over the skill's own: write the page only to {page}. Do not publish it, do not start the \
-live server or the waiter, do not run zidev. zidev publishes the file when you end, and runs you again after each \
-turn the session finishes. Answer with one line."""
+STATUS_MODEL = "haiku"  # ZL13: fast; the page is short and the conversation comes digested
+STATUS_TEMPLATES = f"{HERE}/skills/artifact/templates"
+STATUS_RULES = """You keep the status page of the work done in one Claude Code session current. You get the page's \
+current content and the latest part of the session's conversation; you answer with the page's new content. Write the \
+intro and the figures as plain HTML: the building blocks below show which HTML each one makes; do not call them. Keep it \
+short, what the reader needs at a glance. The page is in English. Only the questions still open, numbered as in the chat."""
+STATUS_SCHEMA = {"type": "object", "required": ["page", "questions"], "properties": {
+    "page": {"type": "object", "required": ["title", "pill", "titleHtml", "subline", "intro"], "properties": {
+        "title": {"type": "string"}, "pill": {"type": "string"}, "titleHtml": {"type": "string"},
+        "subline": {"type": "string"}, "intro": {"type": "string"}}},
+    "questions": {"type": "array", "items": {"type": "object", "required": ["number", "group", "title", "context"],
+                                             "properties": {
+        "number": {"type": "integer"}, "group": {"type": "string"}, "title": {"type": "string"},
+        "context": {"type": "string"}, "figure": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "object", "required": ["key", "label", "effect"], "properties": {
+            "key": {"type": "string"}, "label": {"type": "string"}, "effect": {"type": "string"},
+            "recommended": {"type": "boolean"}}}}}}}}}
+STATUS_CONTENT = re.compile(r"<script>\s*// Page content: the only part a new page changes\..*?</script>", re.S)
 
-STATUS_AGAIN = """The session went on. Read its transcript {transcript} again from where you stopped, and bring \
-{page} up to date as the status template says. Same rules: only write the page; no publishing, no server, \
-no zidev. Answer with one line."""
+
+def status_system():
+    """ZL9: what the helper knows: the artifact skill's status template and the questions page it builds on."""
+    def read(name):
+        with open(f"{STATUS_TEMPLATES}/{name}", encoding="utf-8") as f:
+            return f.read()
+    blocks = re.search(r"<script>\s*// Small building blocks.*?</script>", read("questions.html"), re.S)[0]
+    return (f"{STATUS_RULES}\n\n# The status template\n{read('status.md')}\n\n# The questions page it builds on\n"
+            f"{read('questions.md')}\n\n# The building blocks: the HTML each one makes\n{blocks}")
+
+
+def conversation(transcript, last=40, cap=1500, total=25000):
+    """ZL13: what was said in a session, newest last: its prompts and Claude's text, no tool calls; at most the
+    last 40 messages, each cut at 1500 characters, 25000 in all."""
+    said = []
+    with contextlib.suppress(OSError, TypeError):
+        for line in open(transcript, encoding="utf-8", errors="replace"):
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                row = json.loads(line)
+                content = row["message"]["content"] if row.get("type") in ("user", "assistant") else None
+                parts = [content] if isinstance(content, str) else [
+                    block.get("text", "") for block in content or [] if block.get("type") == "text"]
+                text = "\n".join(parts).strip()
+                if text:
+                    said.append(f"{'USER' if row['type'] == 'user' else 'CLAUDE'}: {text[:cap]}")
+    kept, size = [], 0
+    for text in reversed(said[-last:]):
+        size += len(text)
+        if size > total:
+            break
+        kept.insert(0, text)
+    return "\n\n".join(kept)
+
+
+def status_prompt(zid, folder):
+    """ZL9: the page as it is now and what the session said lately."""
+    content = read_json(f"{folder}/content.json", None)
+    now = json.dumps(content, ensure_ascii=False) if content else "none yet, this is the first page"
+    talk = conversation(read_status(zid).get("transcript")) or "(nothing said yet)"
+    return f"Today: {time.strftime('%Y-%m-%d')}.\n\nThe page's current content: {now}\n\nThe conversation, its latest part:\n\n{talk}"
+
+
+def render_status(zid, content):
+    """ZL9: the status page: the skill's questions page with only its content block changed, as the template says."""
+    with open(f"{STATUS_TEMPLATES}/questions.html", encoding="utf-8") as f:
+        html = f.read()
+    page = {**content["page"], "slug": status_slug(zid), "language": "en"}
+    as_js = lambda value: json.dumps(value, ensure_ascii=False).replace("</", "<\\/")  # no </script> inside
+    block = (f"<script>\n  // Page content: the only part a new page changes.\n  const page = {as_js(page)};\n"
+             f"  const questions = {as_js(content['questions'])};\n</script>")
+    return STATUS_CONTENT.sub(lambda _: block, html, count=1)
 
 
 def start_status(zid):
@@ -1472,30 +1532,34 @@ def cmd_status_run(zid):
 
 
 def run_status_helper(zid):
-    """ZL9: the status helper: Claude on Sonnet, outside zidev, writing the session's status page. The first run
-    makes the page, later runs continue its own Claude session. False when it did not run through."""
+    """ZL9, ZL13: the status helper: one Claude answer (Haiku, no tools, no MCP, nothing saved), outside zidev,
+    with the page's new content in a fixed shape; zidev puts it into the template. False when it gave none."""
     s, folder = session_of(zid), f"{STATUS_PAGES}/{zid}"
     if not s:
         return False
-    page, helper = f"{folder}/index.html", read_json(f"{folder}/helper.json", {})
-    words = {"transcript": read_status(zid).get("transcript") or "(not known yet)", "cwd": s["cwd"], "page": page}
-    args = [claude_bin(), "-p", "--model", "sonnet", "--output-format", "json", "--add-dir", folder,
-            "--allowedTools", "Read,Glob,Grep,Write,Edit,Skill"]
-    prompt = STATUS_FIRST.format(**words)
-    if helper.get("claude_id"):
-        args += ["--resume", helper["claude_id"]]
-        prompt = STATUS_AGAIN.format(**words)
+    args = [claude_bin(), "-p", "--model", STATUS_MODEL, "--effort", "low", "--tools", "", "--disable-slash-commands",
+            "--strict-mcp-config", "--no-session-persistence", "--output-format", "json",
+            "--json-schema", json.dumps(STATUS_SCHEMA), "--system-prompt", status_system()]
     env = {k: v for k, v in os.environ.items() if k not in ("ZIDEV_ID", "TMUX_PANE")}  # not a zidev session
     try:
-        r = subprocess.run(args, cwd=s["cwd"], env=env, input=prompt, capture_output=True, text=True, timeout=1200)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log(f"status page {zid}: the helper failed: {e}")
+        r = subprocess.run(args, cwd=s["cwd"], env=env, input=status_prompt(zid, folder), capture_output=True,
+                           text=True, timeout=300)
+        content = json.loads(r.stdout)["structured_output"]
+        page = render_status(zid, content)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        log(f"status page {zid}: the helper gave no page: {type(e).__name__} {e}")
         return False
-    with contextlib.suppress(ValueError, AttributeError):
-        cid = json.loads(r.stdout).get("session_id")
-        if cid:
-            write_json(f"{folder}/helper.json", {"claude_id": cid})
-    return r.returncode == 0
+    write_json(f"{folder}/content.json", content)
+    with open(f"{folder}/index.html", "w", encoding="utf-8") as f:
+        f.write(page)
+    return True
+
+
+def cmd_page_say(pane, text):
+    """ZL12: what a page sent (its answers, a question about it), typed into the Claude of the session it belongs to."""
+    zid = zid_of_pane(pane)
+    if zid:
+        cmd_say([zid, text])
 
 
 def remove_link(zid, url):
@@ -6254,7 +6318,8 @@ FAKE_CLAUDE = """#!/bin/sh
 # stands in for claude: records its arguments, reports hook events like the real one
 [ "$1" = --version ] && { echo "fake 1.0"; exit 0; }  # doctor asks: no wait
 echo "$@" >> "$ZIDEV_HOME/claude-args"
-case " $* " in *" -p "*) echo "$ZIDEV_ID" > "$ZIDEV_HOME/helper-zidev-id"; echo '{"session_id": "helper-cid"}'; exit 0;; esac
+case " $* " in *" -p "*) echo "$ZIDEV_ID" > "$ZIDEV_HOME/helper-zidev-id"; cat > "$ZIDEV_HOME/helper-input"
+  echo '{"structured_output": {"page": {"title": "T", "pill": "Updated", "titleHtml": "Status of the work", "subline": "s", "intro": ""}, "questions": []}}'; exit 0;; esac
 echo "$CLAUDE_CODE_NO_FLICKER" > "$ZIDEV_HOME/claude-flicker"
 echo "fake claude $*"
 printf '{"hook_event_name":"SessionStart","session_id":"%s"}' "$ZIDEV_TEST_CID" | "$ZIDEV_SELF" hook
@@ -8150,6 +8215,9 @@ esac
         check("say: a multiline text arrives as one pasted message, submitted",
               wait(lambda: status(zid5).get("state") == "idle") and z("say", zid5, "line one\nline two\nline 3").returncode == 0
               and wait(lambda: got5() == b"\x1b[200~line one\rline two\rline 3\x1b[201~\r"))
+        check("ZL12: page-say: the text goes into the Claude of the pane's session",
+              z("page-say", f"{wins()[zid5]}.1", "Answers: 10c").returncode == 0
+              and wait(lambda: b"Answers: 10c" in got5()))
         check("say: no such session exits 3 with a message", (lambda r: r.returncode == 3 and "no session" in r.stderr)(z("say", "nope", "x")))
         zid6 = json.loads(z("new", proj5, "--json", "--env", "ZIDEV_TEST_SAY=2").stdout)["id"]
         wait(lambda: zid6 in wins())
@@ -8303,22 +8371,25 @@ esac
               line(ZIDEV_ID=zid) == f"own-line\n◉ status https://artifacts.local.de/zidev-status-{zid[:8]}/\n")
         check("ZL7: outside a session: only the user's line", line(ZIDEV_ID="") == "own-line\n")
         with open(f"{root}/publish", "w") as f:  # stands in for publish-artifact: records what it publishes
-            f.write(f"#!/bin/sh\necho \"$*\" >> {root}/published\ncp \"$2\" {root}/published.html\n")
+            f.write(f"#!/bin/sh\necho \"$*\" >> {root}/published\ncp \"$2\" {root}/published.html\ncat \"$2\" >> {root}/published-all.html\n")
         os.chmod(f"{root}/publish", 0o755)
         claude = pane_of("claude")
         zs = t("display", "-p", "-t", claude, "#{@zidev_owner}") or t("display", "-p", "-t", claude, "#{@zidev_id}")
         z("open", f"https://artifacts.local.de/zidev-status-{zs[:8]}/", extra={"TMUX_PANE": claude, "ZIDEV_PUBLISH": f"{root}/publish"})
         published = lambda: open(f"{root}/published").read() if os.path.exists(f"{root}/published") else ""
-        check("ZL8: opening the status link: a page there at once, the helper starts on Sonnet",
+        page_now = lambda: open(f"{root}/published.html").read()
+        check("ZL8: opening the status link: a page there at once, the helper starts on Haiku",
               f"zidev-status-{zs[:8]} --project zidev --type status" in published()
-              and "being made" in open(f"{root}/published.html").read()
-              and wait(lambda: "-p --model sonnet" in open(f"{home}/claude-args").read())
-              and wait(lambda: read_json(f"{home}/status-pages/{zs}/helper.json", {}).get("claude_id") == "helper-cid")
+              and "being made" in open(f"{root}/published-all.html").read()
+              and wait(lambda: "-p --model haiku" in open(f"{home}/claude-args").read())
               and open(f"{home}/helper-zidev-id").read().strip() == "")
+        check("ZL9: its answer goes into the status template: the page published",
+              wait(lambda: published().count("--local") == 2) and wait(lambda: "Status of the work" in page_now())
+              and "Wörter, die unten vorkommen" not in page_now() and "const questions = [];" in page_now())
         z("hook", stdin=json.dumps({"hook_event_name": "Stop"}), extra={"ZIDEV_ID": zs, "ZIDEV_NOTIFY": "log", "ZIDEV_PUBLISH": f"{root}/publish"})
-        check("ZL9: a finished turn runs the helper again, resumed",
-              wait(lambda: "--resume helper-cid" in open(f"{home}/claude-args").read())
-              and wait(lambda: published().count("--local") == 3))
+        check("ZL9: a finished turn runs the helper again, with the page as it is",
+              wait(lambda: published().count("--local") == 3)
+              and "Status of the work" in open(f"{home}/helper-input").read())
         check("ZL9: the published page reloads itself when it changes",
               open(f"{root}/published.html").read().count('id="zidev-status-reload"') == 1)
         check("doctor runs", "tools" in z("doctor").stdout)
@@ -8428,6 +8499,8 @@ def main():
         cmd_web_seen(*args[1:4])
     elif cmd == "statusline":
         cmd_statusline()
+    elif cmd == "page-say":
+        cmd_page_say(args[1], args[2])
     elif cmd == "status-run":
         cmd_status_run(args[1])
     elif cmd == "link":

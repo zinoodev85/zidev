@@ -137,6 +137,12 @@ A click on the status link opens the page in the browser next to Claude.
 ZL11 **Sidebar links open in zidev.**
 A link in the sidebar opens in zidev itself, as a full page.
 
+ZL12 **Answers on the status page reach the session.**
+Submit on the status page sends the answers to the session's Claude; nothing to copy and paste.
+
+ZL13 **Status page is fast.**
+The status page is made and updated fast.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

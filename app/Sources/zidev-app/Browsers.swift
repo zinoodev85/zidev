@@ -56,7 +56,7 @@ func webAddress(_ typed: String) -> URL? {
 }
 
 /// one browser pane's page: an address row on top, the page under it
-final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
+final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate, WKScriptMessageHandler {
     let pane: String
     let view = NSView()
     let field = NSTextField()
@@ -85,6 +85,9 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         field.delegate = self
         web.navigationDelegate = self
         web.uiDelegate = self
+        web.configuration.userContentController.addUserScript(
+            WKUserScript(source: pageSays, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web.configuration.userContentController.add(self, name: "zidev")
         web.allowsBackForwardNavigationGestures = true
         view.addSubview(field)
         view.addSubview(signInKey)
@@ -171,6 +174,12 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         return nil
     }
 
+    /// ZL12: what an artifact page sends (Submit, a question about it) is typed into its session's Claude
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let text = body["text"] as? String, !text.isEmpty else { return }
+        DispatchQueue.global().async { _ = output(of: ["zidev", "page-say", self.pane, text]) }
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         failed(error)
     }
@@ -207,6 +216,18 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
+
+/// ZL12: an artifact page without its live server sends its answers to zidev instead of copying them; a live
+/// server's own script replaces this one
+let pageSays = """
+if (window.artifactLive === undefined) {
+  const send = (text) => Promise.resolve(window.webkit.messageHandlers.zidev.postMessage({ text }));
+  window.artifactLive = {
+    submit: ({ text }) => send(text),
+    ask: ({ about, selected, comment }) => send([comment, about, selected ? "“" + selected + "”" : ""].filter(Boolean).join("\\n")),
+  };
+}
+"""
 
 /// a server certificate signed by puma-dev's own certificate authority (its cert.pem on this Mac); checked on a
 /// copy of the trust, so other sites keep macOS's own check
