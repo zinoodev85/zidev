@@ -143,6 +143,9 @@ Submit on the status page sends the answers to the session's Claude; nothing to 
 ZL13 **Status page is fast.**
 The status page is made and updated fast; its helper runs on Haiku.
 
+ZL14 **zidev hosts artifacts.local.de.**
+zidev makes sure https://artifacts.local.de/ works and serves its files locally itself.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

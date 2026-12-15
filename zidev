@@ -1520,7 +1520,8 @@ STATUS_TEMPLATES = f"{HERE}/skills/artifact/templates"
 STATUS_RULES = """You keep the status page of the work done in one Claude Code session current. You get the page's \
 current content and the latest part of the session's conversation; you answer with the page's new content. Write the \
 intro and the figures as plain HTML: the building blocks below show which HTML each one makes; do not call them. Keep it \
-short, what the reader needs at a glance. The page is in English. Only the questions still open, numbered as in the chat."""
+short, what the reader needs at a glance. The page is in English. Only the questions still open, numbered as in the chat. \
+No "Words used below" section: drop it when the current page has one."""
 STATUS_SCHEMA = {"type": "object", "required": ["page", "questions"], "properties": {
     "page": {"type": "object", "required": ["title", "pill", "titleHtml", "subline", "intro"], "properties": {
         "title": {"type": "string"}, "pill": {"type": "string"}, "titleHtml": {"type": "string"},
@@ -2633,7 +2634,8 @@ def cmd_doctor():
         check(not missing, f"{len(wins)} session windows", "zidev start (restores missing windows)")
     print("artifacts (status pages)")
     check(artifacts_host_ok(), f"{ARTIFACTS_HOST} points at this Mac",
-          f"sudo sh -c 'echo \"127.0.0.1 {ARTIFACTS_HOST}\" >> /etc/hosts'")
+          f"osascript -e 'do shell script \"echo 127.0.0.1 {ARTIFACTS_HOST} >> /etc/hosts\" "
+          "with administrator privileges'  (asks for your password)")
     check(artifacts_up(), f"zidev serves https://{ARTIFACTS_HOST}/ (port {ARTIFACTS_PORT})",
           "zidev start (it starts the server); see zidev logs")
     if os.path.exists(LOG) and os.path.getsize(LOG):

@@ -14,7 +14,8 @@ it and change only the content `<script>` block (`page` and `questions`). Read
 
 ## Content
 
-`page.intro` has three blocks (`<section class="intro">`), in this order:
+`page.intro` has two blocks (`<section class="intro">`), in this order, and nothing else (no
+"Words used below" block, unlike the questions template):
 
 1. **Progress.** The whole way in three to five `steps(step(...))`. A done step is mint with
    `"✓"` as its number, the current one butter with `"→"`, later ones peach with their
@@ -23,7 +24,6 @@ it and change only the content `<script>` block (`page` and `questions`). Read
    `row(name, what)` lines in a `<div class="fig">`: a name of two or three words, then one
    plain sentence. Newest round only; older rounds go. Where the user can try something,
    say how in one line under it.
-3. **Words used below**, as in the questions template.
 
 - The page flags by itself what changed since the user last had it open and what needs
   their answer (see "What the page does by itself" in questions.md). Help it: same question,
