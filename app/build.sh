@@ -17,20 +17,24 @@ if [ "$1" = icon ]; then
 fi
 # ZI96 frame cap: a small patch to SwiftTerm's frame driver (no public hook exists); applied once to the checkout
 # the patch is made for SwiftTerm 1.99.0 (the version pinned in Package.resolved)
-ST=.build/checkouts/SwiftTerm
-[ -d $ST ] || swift package resolve  # fresh clone: fetch the checkouts first
-[ -d $ST ] || { echo "build.sh: $ST missing after swift package resolve" >&2; exit 1; }
-if ! grep -q FrameCap $ST/Sources/SwiftTerm/Apple/FrameDriver.swift; then
-  chmod u+w $ST/Sources/SwiftTerm/Apple/FrameDriver.swift && patch -p1 -d $ST < swiftterm-framecap.patch
-fi
 # ZI107 chat colors: SwiftTerm has no hook to color text by its style; a small patch too
-if ! grep -q StyleColors $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift; then
-  chmod u+w $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift && patch -p1 -d $ST < swiftterm-stylecolors.patch
-fi
+patch_swiftterm() {  # $1: the build's scratch path (each has its own checkout)
+  ST=$1/checkouts/SwiftTerm
+  [ -d $ST ] || swift package resolve --scratch-path "$1"  # fresh clone: fetch the checkouts first
+  [ -d $ST ] || { echo "build.sh: $ST missing after swift package resolve" >&2; exit 1; }
+  if ! grep -q FrameCap $ST/Sources/SwiftTerm/Apple/FrameDriver.swift; then
+    chmod u+w $ST/Sources/SwiftTerm/Apple/FrameDriver.swift && patch -p1 -d $ST < swiftterm-framecap.patch
+  fi
+  if ! grep -q StyleColors $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift; then
+    chmod u+w $ST/Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift && patch -p1 -d $ST < swiftterm-stylecolors.patch
+  fi
+}
+patch_swiftterm .build
 swift build -c release --disable-sandbox  # no nested sandbox: brew builds in one
 rm -rf build/zidev.app
 mkdir -p build/zidev.app/Contents/MacOS build/zidev.app/Contents/Resources
 if [ "$1" = zip ]; then
+  patch_swiftterm .build-x86
   swift build -c release --disable-sandbox --triple x86_64-apple-macosx13.0 --scratch-path .build-x86
   lipo -create "$(swift build -c release --show-bin-path)/zidev-app" .build-x86/x86_64-apple-macosx/release/zidev-app \
     -output build/zidev.app/Contents/MacOS/zidev
