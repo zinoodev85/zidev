@@ -1,0 +1,254 @@
+// ZI108: zidev's browser. A browser is a tmux pane (`zidev web`, a tab or the bar next to Claude); the app lays a
+// web page over each one in view, exactly on its cells, and keeps the page while its pane is parked.
+// tmux's hooks say when to look again (`notifyutil -p zidev.layout`); the keys follow tmux's active pane.
+import AppKit
+import WebKit
+
+/// a browser pane as tmux has it: its cells, its address, in view or parked, active
+struct BrowserPane {
+    let pane: String
+    let address: String
+    let cells: NSRect  // x: left, y: top, in cells
+    let shown: Bool  // in the window in view
+    let active: Bool  // the window's active pane: the page has the keys
+}
+
+/// what tmux says about its panes: the browsers, and the floating panes in view (the preview) a page would cover
+struct Layout {
+    var browsers: [BrowserPane] = []
+    var floating: [NSRect] = []
+
+    static let format = ["#{session_name}", "#{window_active}", "#{pane_id}", "#{@zidev_side}", "#{@zidev_file}",
+                         "#{pane_left}", "#{pane_top}", "#{pane_width}", "#{pane_height}", "#{pane_active}",
+                         "#{pane_floating_flag}"].joined(separator: "\t")
+
+    /// one line per pane, in `format`
+    init(_ out: String) {
+        for line in out.split(separator: "\n") {
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard f.count == 11, let left = Int(f[5]), let top = Int(f[6]), let width = Int(f[7]),
+                  let height = Int(f[8]) else { continue }
+            let cells = NSRect(x: left, y: top, width: width, height: height)
+            let shown = f[0] == "zidev" && f[1] == "1"
+            if f[3] == "web" || f[3] == "webbar" {
+                browsers.append(BrowserPane(pane: f[2], address: f[4], cells: cells, shown: shown, active: f[9] == "1"))
+            } else if shown && f[10] == "1" {
+                floating.append(cells)
+            }
+        }
+    }
+}
+
+/// the zidev tab keys that also work while a page has the keys; the other keys are the page's (cmd-c, cmd-l, …)
+let tabKeys: Set<String> = ["cmd-w", "cmd-t", "cmd-shift-t", "cmd-b", "cmd-s", "cmd-up", "cmd-down", "cmd-k", "cmd-n"]
+
+/// the address typed into a page's address row: a web address as it is, localhost:5173 with http://,
+/// example.com with https://, anything else searched with Google
+func webAddress(_ typed: String) -> URL? {
+    let text = typed.trimmingCharacters(in: .whitespaces)
+    if text.contains("://") { return URL(string: text) }
+    let local = text.hasPrefix("localhost") || text.hasPrefix("127.0.0.1") || text.range(of: #"^[\w.-]+:\d+"#, options: .regularExpression) != nil
+    if local { return URL(string: "http://" + text) }
+    if text.contains(".") && !text.contains(" ") { return URL(string: "https://" + text) }
+    var search = URLComponents(string: "https://www.google.com/search")
+    search?.queryItems = [URLQueryItem(name: "q", value: text)]
+    return search?.url
+}
+
+/// one browser pane's page: an address row on top, the page under it
+final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
+    let pane: String
+    let view = NSView()
+    let field = NSTextField()
+    let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    /// the address tmux has for the pane: as last read, or as last told
+    var address = ""
+    /// reports to tmux still running: tmux's address is old until they are done
+    var telling = 0
+    var told = ""
+    var watches: [NSKeyValueObservation] = []
+
+    init(pane: String) {
+        self.pane = pane
+        super.init()
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = NSFont(name: "MesloLGS-NF-Regular", size: 13) ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.placeholderString = "address or search  (cmd-l)"
+        field.delegate = self
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsBackForwardNavigationGestures = true
+        view.addSubview(field)
+        view.addSubview(web)
+        watches = [web.observe(\.url) { [weak self] _, _ in self?.moved() },
+                   web.observe(\.title) { [weak self] _, _ in self?.moved() }]
+    }
+
+    /// over its pane's rect (in the window's content view), the address row one terminal row high
+    func place(_ rect: NSRect, row: CGFloat) {
+        view.frame = rect
+        let fieldHeight = min(row, rect.height)
+        field.frame = NSRect(x: 6, y: rect.height - fieldHeight + (fieldHeight - 17) / 2, width: max(0, rect.width - 12), height: 17)
+        web.frame = NSRect(x: 0, y: 0, width: rect.width, height: rect.height - fieldHeight)
+    }
+
+    func load(_ text: String) {
+        address = text
+        field.stringValue = text
+        guard !text.isEmpty, let url = webAddress(text) else { return }
+        web.load(URLRequest(url: url))
+    }
+
+    /// the keyboard to the page; a page with no address yet: to its address row
+    func takeKeys() {
+        if address.isEmpty && web.url == nil {
+            view.window?.makeFirstResponder(field)
+        } else {
+            view.window?.makeFirstResponder(web)
+        }
+    }
+
+    /// the page's own keys; false: not one of them
+    func key(_ name: String) -> Bool {
+        switch name {
+        case "cmd-l":
+            view.window?.makeFirstResponder(field)
+            field.currentEditor()?.selectAll(nil)
+        case "cmd-r": web.reload()
+        case "cmd-[": web.goBack()
+        case "cmd-]": web.goForward()
+        default: return false
+        }
+        return true
+    }
+
+    /// the page went to another address or got its title: the row shows it, tmux keeps it (`zidev web-seen`)
+    func moved() {
+        guard let url = web.url?.absoluteString, url != "about:blank" else { return }
+        if field.currentEditor() == nil { field.stringValue = url }
+        let title = web.title ?? ""
+        guard told != url + "\n" + title else { return }
+        told = url + "\n" + title
+        address = url
+        telling += 1
+        DispatchQueue.global().async {
+            _ = output(of: ["zidev", "web-seen", self.pane, url, title])
+            DispatchQueue.main.async { self.telling -= 1 }
+        }
+    }
+
+    /// ⏎ in the address row loads what is typed; esc gives the keys back to the page
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            load(field.stringValue)
+            view.window?.makeFirstResponder(web)
+            return true
+        }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            field.stringValue = web.url?.absoluteString ?? address
+            view.window?.makeFirstResponder(web)
+            return true
+        }
+        return false
+    }
+
+    /// a link that opens a new window opens here
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        webView.load(action.request)
+        return nil
+    }
+}
+
+/// every page, by its pane
+final class Browsers {
+    var pages: [String: Page] = [:]
+    let term: ZidevView
+    let host: NSView  // the window's content view: the pages lie in it, over the terminal
+    var asked = false
+
+    init(term: ZidevView, host: NSView) {
+        self.term = term
+        self.host = host
+    }
+
+    /// `zidev.layout`: ask tmux where the browser panes are now; a burst of hooks asks once
+    func refresh() {
+        guard !asked else { return }
+        asked = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            self.asked = false
+            DispatchQueue.global().async {
+                let out = output(of: ["tmux", "-L", "zidev", "list-panes", "-a", "-F", Layout.format])
+                let layout = Layout(String(decoding: out, as: UTF8.self))
+                DispatchQueue.main.async { self.apply(layout) }
+            }
+        }
+    }
+
+    /// each page over its pane while that is in view and nothing lies over it; the keys as tmux has them
+    func apply(_ layout: Layout) {
+        let live = Set(layout.browsers.map(\.pane))
+        for (pane, page) in pages where !live.contains(pane) {
+            page.view.removeFromSuperview()
+            pages[pane] = nil
+        }
+        let popup = paletteOpen()
+        let cell = term.cellSize()
+        var withKeys: Page?
+        for b in layout.browsers {
+            let page = pages[b.pane] ?? add(b.pane)
+            if b.address != page.address && page.telling == 0 { page.load(b.address) }
+            page.view.isHidden = !b.shown || popup || layout.floating.contains { $0.intersects(b.cells) }
+            guard !page.view.isHidden else { continue }
+            let rect = NSRect(x: b.cells.minX * cell.width, y: term.bounds.height - b.cells.maxY * cell.height,
+                              width: b.cells.width * cell.width, height: b.cells.height * cell.height)
+            page.place(term.convert(rect, to: host), row: cell.height)
+            if b.active { withKeys = page }
+        }
+        follow(withKeys)
+    }
+
+    func add(_ pane: String) -> Page {
+        let page = Page(pane: pane)
+        host.addSubview(page.view, positioned: .above, relativeTo: term)
+        pages[pane] = page
+        return page
+    }
+
+    /// the page of tmux's active pane has the keys; none: the terminal has them
+    func follow(_ page: Page?) {
+        guard let window = term.window else { return }
+        let now = withKeys()
+        if let page, now !== page {
+            page.takeKeys()
+        } else if page == nil, now != nil || window.firstResponder === window {  // window: its page just closed
+            window.makeFirstResponder(term)
+        }
+    }
+
+    /// the page that has the keys (its web view or its address row)
+    func withKeys() -> Page? {
+        guard let responder = term.window?.firstResponder as? NSView else { return nil }
+        return pages.values.first { responder.isDescendant(of: $0.view) }
+    }
+
+    /// a click on a page (true): its pane becomes tmux's active one, so zidev's keys (cmd-w) are about it
+    func clicked(_ e: NSEvent) -> Bool {
+        guard e.window === term.window, let hit = host.hitTest(host.convert(e.locationInWindow, from: nil)),
+              let page = pages.values.first(where: { hit.isDescendant(of: $0.view) }) else { return false }
+        if e.type == .leftMouseDown {
+            DispatchQueue.global().async { _ = output(of: ["tmux", "-L", "zidev", "select-pane", "-t", page.pane]) }
+        }
+        return true
+    }
+
+    /// the cmd-k palette popup is open (zidev writes its pid to ~/.zidev/popup): no page may cover it
+    func paletteOpen() -> Bool {
+        guard let text = try? String(contentsOfFile: NSHomeDirectory() + "/.zidev/popup", encoding: .utf8),
+              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return kill(pid, 0) == 0
+    }
+}

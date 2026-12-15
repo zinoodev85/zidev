@@ -30,6 +30,7 @@ right. Claude Code hooks report each session's status to ~/.zidev/status.
   zidev selftest     run the end-to-end test on a throwaway tmux server
   zidev apptest      check the running zidev.app against spec.md (clicks, cmd-cmd) on a throwaway window
   zidev open FILE[:LINE] [--tab]   (inside zidev) show a file in the preview, or as a tab
+  zidev open URL [--tab]   (inside zidev) show a page in zidev.app's browser next to Claude, or as a tab
   zidev link URL ["label"]   (inside zidev) list a link of the task (ticket, MR, mail, artifact) under its session
 """
 
@@ -55,6 +56,7 @@ import threading
 import time
 import traceback
 import tty
+import urllib.parse
 import uuid
 
 for _k in [k for k in os.environ if k.startswith("ZMUX_")]:  # the old name (zmux) still works
@@ -76,7 +78,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.31"
+VERSION = "0.1.32"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -269,9 +271,10 @@ def spawn_window(s, select=False):
 # project, shared by its sessions, and are listed under the project in the sidebar. Tabs not shown
 # wait in the hidden PARK session and swap in when picked. A Claude only ever shows in its own
 # window. A clicked file opens as a floating preview over the tab; enter docks it as a tab.
+# A browser tab (web) is a pane zidev.app lays a web page over; its address is in @zidev_file (ZI108).
 
 PARK = "zidev-park"
-TAB_KINDS = ("claude", "term", "file", "git")
+TAB_KINDS = ("claude", "term", "file", "git", "web")
 TAB_FIELDS = {"pane": "pane_id", "session": "session_name", "window": "window_id", "owner": "@zidev_owner",
               "project": "@zidev_project", "kind": "@zidev_side", "order": "@zidev_order", "used": "@zidev_used",
               "label": "@zidev_label", "file": "@zidev_file", "float": "pane_floating_flag",
@@ -360,6 +363,8 @@ def last_session(cwd, tabs=None, wins=None):
 
 
 def tab_label(kind, file=None):
+    if kind == "web":  # until the page says its title: its host
+        return urllib.parse.urlsplit(file or "").netloc or file or "browser"
     return {"claude": "Claude", "term": "terminal", "git": "changes"}.get(kind) \
         or os.path.basename(file or "file")
 
@@ -367,6 +372,8 @@ def tab_label(kind, file=None):
 def tab_cmd(kind, cwd, file=None, line=None):
     if kind == "file":
         return self_cmd("view", file, str(line or ""))
+    if kind == "web":
+        return self_cmd("web")
     return self_cmd(kind, cwd, *([file] if kind == "git" and file else []))  # changes: of one file
 
 
@@ -532,63 +539,95 @@ def place_sidebar(pane, hide):
         tmux("join-pane", "-d", "-f", "-h", "-b", "-l", str(sidebar_width()), "-s", pane, "-t", f"{wid}.1")
 
 
-def split_of(zid):
-    """The terminal next to session zid's Claude (cmd-t), shown or parked: (pane, window) or (None, None)."""
+# Claude's side panes, right of it while it shows: cmd-t's terminal (split) and the browser (webbar, ZI108);
+# each with the option on Claude's pane that says it is on
+SIDES = {"split": "@zidev_split", "webbar": "@zidev_webbar"}
+
+
+def split_of(zid, kind="split"):
+    """Session zid's side pane of a kind (SIDES), shown or parked: (pane, window) or (None, None)."""
     out = tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@zidev_side}\t#{@zidev_owner}\t#{window_id}") or ""
-    return next(((p, w) for p, k, o, w in (l.split("\t") for l in out.splitlines()) if k == "split" and o == zid),
+    return next(((p, w) for p, k, o, w in (l.split("\t") for l in out.splitlines()) if k == kind and o == zid),
                 (None, None))
 
 
+def place_side(zid, w, shown, kind):
+    """Claude's side pane of a kind is next to it only while Claude shows and it is on (parked otherwise).
+    True when it shows. The browser joins right of the terminal."""
+    pane, at = split_of(zid, kind)
+    want = bool(shown and shown["kind"] == "claude" and tmux("show", "-pv", "-t", shown["pane"], SIDES[kind]) == "1")
+    if want and not pane:  # its shell ended, or it was closed
+        tmux("set", "-p", "-t", shown["pane"], SIDES[kind], "0")
+        return False
+    if pane and at == w and not want:
+        ensure_park()
+        tmux("break-pane", "-d", "-s", pane, "-t", f"{PARK}:")
+    elif pane and at != w and want:
+        split, split_at = split_of(zid)
+        beside = split if kind == "webbar" and split_at == w else shown["pane"]
+        tmux("join-pane", "-d", "-h", "-l", "40%", "-s", pane, "-t", beside)
+    return want
+
+
+def size_sides(zid, w, kinds):
+    """The browser gets half of what is right of the sidebar, the terminal 40 % of what is left of that,
+    however the sidebar changed."""
+    room = tmux("display", "-p", "-t", f"{w}.0", "#{window_width} #{pane_width} #{pane_floating_flag}")
+    if not room:
+        return
+    win, bar, floating = map(int, room.split())
+    right = win if floating else win - bar - 1  # right of the sidebar and its border
+    if "webbar" in kinds:
+        web = max(10, (right - 1) // 2)
+        tmux("resize-pane", "-t", split_of(zid, "webbar")[0], "-x", str(web))
+        right -= web + 1
+    if "split" in kinds:
+        tmux("resize-pane", "-t", split_of(zid)[0], "-x", str(max(10, (right - 1) * 2 // 5)))
+
+
 def settle(wid=None):
-    """After the shown tab changed: Claude's side terminal is next to it only while Claude shows
-    (parked otherwise); a hidden sidebar (cmd-b) stays out of sight, a shown one keeps its width."""
+    """After the shown tab changed: Claude's side panes are next to it only while Claude shows
+    (parked otherwise); a hidden sidebar (cmd-s) stays out of sight, a shown one keeps its width.
+    zidev.app is told, so its pages follow their panes (ZI108)."""
     wins = session_windows()
     for zid, w in [(window_zid(wid, wins), wid)] if wid else wins.items():
         if not zid:
             continue
         shown = shown_in(w)
-        pane, at = split_of(zid)
-        want = bool(shown and shown["kind"] == "claude"
-                    and tmux("show", "-pv", "-t", shown["pane"], "@zidev_split") == "1")
-        if want and not pane:  # its shell ended
-            tmux("set", "-p", "-t", shown["pane"], "@zidev_split", "0")
-            want = False
-        elif pane and at == w and not want:
-            ensure_park()
-            tmux("break-pane", "-d", "-s", pane, "-t", f"{PARK}:")
-        elif pane and at != w and want:
-            tmux("join-pane", "-d", "-h", "-l", "40%", "-s", pane, "-t", shown["pane"])
+        kinds = [kind for kind in SIDES if place_side(zid, w, shown, kind)]
         place_sidebar(f"{w}.0", hide=sidebar_hidden())  # ZI32 (the sidebar shows itself while it asks)
         side = int(tmux("display", "-p", "-t", f"{w}.0", "#{pane_width}") or 0)
         if not sidebar_hidden() and side < SIDEBAR_MIN:
             tmux("resize-pane", "-t", f"{w}.0", "-x", str(sidebar_width()))
-        if want:  # 40 % of what is right of the sidebar, however the sidebar changed
-            room = tmux("display", "-p", "-t", f"{w}.0", "#{window_width} #{pane_width} #{pane_floating_flag}")
-            if room:
-                win, bar, floating = map(int, room.split())
-                right = win if floating else win - bar - 1  # right of the sidebar and its border
-                tmux("resize-pane", "-t", split_of(zid)[0], "-x", str(max(10, (right - 1) * 2 // 5)))
+        if kinds:
+            size_sides(zid, w, kinds)
+    tell_app("layout")
 
 
-def toggle_split(pane):
-    """cmd-t: a terminal next to the session's Claude, or away again (it keeps running, parked)."""
+def toggle_split(pane, kind="split", url=None):
+    """cmd-t: a terminal next to the session's Claude, or away again (it keeps running, parked).
+    kind "webbar": the browser (ZI108); given a url it shows that page and stays."""
     zid = zid_of_pane(pane)
     wid, claude = session_windows().get(zid), claude_tab(zid)
     if not wid or not claude:
         return
-    on = tmux("show", "-pv", "-t", claude["pane"], "@zidev_split") == "1"
-    if (shown_in(wid) or {}).get("pane") != claude["pane"]:  # another tab shows: Claude with its terminal
+    on = url is None and tmux("show", "-pv", "-t", claude["pane"], SIDES[kind]) == "1"
+    if (shown_in(wid) or {}).get("pane") != claude["pane"]:  # another tab shows: Claude with its side pane
         on = False
         select_tab(claude["pane"], zid)
-    tmux("set", "-p", "-t", claude["pane"], "@zidev_split", "0" if on else "1")
-    split, _ = split_of(zid)
+    tmux("set", "-p", "-t", claude["pane"], SIDES[kind], "0" if on else "1")
+    split, _ = split_of(zid, kind)
     if not on and not split:
+        cmd = [self_cmd("web")] if kind == "webbar" else []
         split = tmux("split-window", "-d", "-h", "-l", "40%", "-t", claude["pane"], "-c", claude["project"],
-                     "-e", f"ZIDEV_ID={zid}", "-P", "-F", "#{pane_id}")
-        tmux_all(["set", "-p", "-t", split, "@zidev_side", "split"], ["set", "-p", "-t", split, "@zidev_owner", zid],
+                     "-e", f"ZIDEV_ID={zid}", "-P", "-F", "#{pane_id}", *cmd)
+        tmux_all(["set", "-p", "-t", split, "@zidev_side", kind], ["set", "-p", "-t", split, "@zidev_owner", zid],
                  ["set", "-p", "-t", split, "@zidev_project", claude["project"]])
+    if url is not None:
+        tmux("set", "-p", "-t", split, "@zidev_file", url)
     settle(wid)
-    tmux("select-pane", "-t", claude["pane"] if on else split)
+    if url is None:  # a page Claude opened leaves the keys where they are
+        tmux("select-pane", "-t", claude["pane"] if on else split)
 
 
 def toggle_sidebar():
@@ -770,7 +809,7 @@ def repair_tabs():
             tmux("kill-pane", "-t", t["pane"])
     for line in (tmux("list-panes", "-t", PARK, "-s", "-F", "#{pane_id}\t#{@zidev_side}\t#{@zidev_owner}") or "").splitlines():
         p, kind, owner = (line.split("\t") + ["", ""])[:3]  # tmux() strips an empty owner's tab
-        if kind == "split" and owner not in wins:  # its session is gone
+        if kind in SIDES and owner not in wins:  # its session is gone
             tmux("kill-pane", "-t", p)
     for zid, wid in wins.items():
         if shown_in(wid, tabs):
@@ -915,6 +954,8 @@ You are inside zidev when `ZIDEV_ID` is set: it is your session's id. Your proje
 - Show a file: write `path:line` (e.g. `src/a.ts:42`) in your answer; a double click opens a preview at that line.
   Or open it yourself: `zidev open FILE[:LINE]` (preview), `zidev open FILE --tab` (a tab under the project).
 - Web links in your output open in the browser on a double click.
+- Show a web page (e.g. a dev server you started) in zidev.app's browser next to your Claude:
+  `zidev open http://localhost:5173` (or `localhost:5173`); `--tab` opens it as a tab under the project.
 - Rename your project in the sidebar (the folder stays): `zidev rename-project "Name"`; `""` gives back the folder name.
 - A new session in another folder: `zidev new DIR`. Give it its task right away: `zidev new DIR --prompt "…"`
   (Claude's first message, sent when the session starts). More: `--resume CLAUDE_ID` (resume that Claude session; a cold one, no process and transcript idle 60+ min, is refused with exit 4, `--investor` is only for the investor's own click),
@@ -979,7 +1020,8 @@ The lines under `not merged yet`:
 Sidebar:
 {keys}
 
-Everywhere: cmd-b hide / show sidebar · cmd-↑ / cmd-↓ item above / below · cmd-t terminal next to Claude ·
+Everywhere: cmd-s hide / show sidebar · cmd-↑ / cmd-↓ item above / below · cmd-t terminal next to Claude ·
+cmd-b browser next to Claude, cmd-k "New browser tab" (zidev.app shows the page; cmd-l address, cmd-r reload) ·
 cmd-shift-t new terminal tab · cmd-n new session · cmd-w close tab, preview, else the session · esc closes preview, viewer, changes, editor (no q) ·
 cmd-k palette, like WebStorm's Search Everywhere: actions, projects, sessions, the project's scripts and files, text in its files, apps, Google; tabs on top, ⇥ switches (ctrl-q too).
 Preview: esc close, ⏎ keep as tab, e edit, l line numbers. Editor (micro): usual mac keys (cmd-x / c / v / f / a / s / z).
@@ -1274,7 +1316,7 @@ def iterm_profile():
     """An iTerm profile for zidev tabs: your default profile plus cmd-w / cmd-t sent to zidev
     (the USER_KEYS sequences), running zidev itself. Written once; iTerm picks up changes by itself."""
     keys = {"0x77-0x100000-0xd": USER_KEYS[0][0], "0x74-0x100000-0x11": USER_KEYS[1][0],  # cmd-w, cmd-t
-            "0x62-0x100000-0xb": USER_KEYS[2][0],  # cmd-b
+            "0x62-0x100000-0xb": USER_KEYS[8][0],  # cmd-b: the browser
             "0xf700-0x300000-0x7e": USER_KEYS[3][0], "0xf701-0x300000-0x7d": USER_KEYS[4][0],  # cmd-↑, cmd-↓
             "0x54-0x120000-0x11": USER_KEYS[5][0], "0x74-0x120000-0x11": USER_KEYS[5][0],  # cmd-shift-t
             "0x6b-0x100000-0x28": USER_KEYS[6][0], "0x6e-0x100000-0x2d": USER_KEYS[7][0]}  # cmd-k, cmd-n
@@ -2892,7 +2934,8 @@ PALETTE_ACTIONS = [  # (label, key hint, what: "tab ACTION", "side KEY ROW" (F12
     ("New session", "", "side n project"), ("New Qwen session", "", "side q project"),
     ("New opencode session", "", "side o project"),("New project…", "", "side p -"),
     ("New terminal tab", "⌘⇧T", "tab term"), ("Toggle changes", "", "side c project"),
-    ("Terminal next to Claude", "⌘T", "tab split"), ("Hide / show sidebar", "⌘B", "tab sidebar"),
+    ("Terminal next to Claude", "⌘T", "tab split"), ("Browser next to Claude", "⌘B", "tab webbar"),
+    ("New browser tab", "", "tab web"), ("Hide / show sidebar", "⌘S", "tab sidebar"),
     ("Sidebar ⇄ tab", "", "focus"), ("Next session that needs you", "", "side w -"),
     ("Rename session", "", "side r session"), ("Rename project", "", "side r project"),
     ("Restart Claude", "", "side R session"), ("Close tab", "⌘W", "tab close"),
@@ -2922,6 +2965,26 @@ def to_sidebar(wid, key, row):
     if key in ASKS:
         tmux("select-pane", "-t", f"{wid}.0")
     tmux("send-keys", "-t", f"{wid}.0", "F12", "Enter" if key == "\n" else key)
+
+
+POPUP = f"{HOME}/popup"  # the palette popup's pid, while it is open
+
+
+@contextlib.contextmanager
+def over_pages(popup):
+    """ZI108: zidev.app hides its pages while the palette popup is open (a page would cover it)."""
+    if not popup:
+        yield
+        return
+    with open(POPUP, "w") as f:
+        f.write(str(os.getpid()))
+    tell_app("layout")
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(POPUP)
+        tell_app("layout")
 
 
 def cmd_palette(pane):
@@ -3011,7 +3074,7 @@ def cmd_palette(pane):
 
     threading.Thread(target=full_list, daemon=True).start()
     try:
-        with open(f"{work}/empty") as f:
+        with open(f"{work}/empty") as f, over_pages(not floating):
             out = subprocess.run(fzf, stdin=f, stdout=subprocess.PIPE, text=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -3157,7 +3220,8 @@ def paste_clip(cid, pane):
 
 
 def tell_app(what):
-    """A message to zidev.app: "paste" (the copy named in CLIPS/paste), "show" (its window to the front)."""
+    """A message to zidev.app: "paste" (the copy named in CLIPS/paste), "show" (its window to the front),
+    "layout" (lay its pages over their panes again, ZI108)."""
     subprocess.call([TELL_APP, "-p", f"zidev.{what}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -4092,12 +4156,23 @@ def open_hit(pane, hit):
         tmux("display-message", "-d", "1500", f"copied: {line}")
     elif path == "commit":
         show_commit(zid, *line)
+    elif path == "url" and clicked_in_app():  # ZI111: in zidev's browser, next to the session's Claude
+        toggle_split(pane, "webbar", line)
     elif path == "url":
         subprocess.Popen([OPENER, line], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif path:
         show_file(zid, pane, path, line)
     else:
         tmux("display-message", "-d", "2000", f"no such file: {line}")
+
+
+def clicked_in_app():
+    """The click came through zidev.app: tmux's client used last runs right under the app (it execs
+    zidev, which execs tmux attach). Another terminal (iTerm) has no browser."""
+    pid = tmux("display", "-p", "#{client_pid}") or ""
+    ps = lambda what, p: subprocess.run(["ps", "-o", f"{what}=", "-p", p], capture_output=True, text=True).stdout.strip()
+    parent = ps("ppid", pid) if pid.isdigit() else ""
+    return bool(parent) and ps("comm", parent).endswith("zidev.app/Contents/MacOS/zidev")
 
 
 def copy_text(text):
@@ -4139,11 +4214,19 @@ def cmd_bang(pane, x, y, run=""):
 
 
 def cmd_open(args):
-    """`zidev open FILE[:LINE] [--tab]` from any zidev pane: preview it (or open it as a tab)."""
+    """`zidev open FILE[:LINE] [--tab]` from any zidev pane: preview it (or open it as a tab).
+    `zidev open URL [--tab]`: the page in the browser next to Claude (or in a browser tab), ZI109."""
     names = [a for a in args if a != "--tab"]
     zid = zid_of_pane(os.environ.get("TMUX_PANE"))
     if not names or not zid:
-        sys.exit("usage (inside zidev): zidev open FILE[:LINE] [--tab]")
+        sys.exit("usage (inside zidev): zidev open FILE[:LINE] | URL [--tab]")
+    url = web_address(names[0])
+    if url and "--tab" in args:
+        new_tab(zid, "web", file=url)
+        return
+    if url:
+        toggle_split(os.environ["TMUX_PANE"], "webbar", url)
+        return
     path, line = resolve_path(names[0], os.getcwd())
     if not path:
         sys.exit(f"no such file: {names[0]}")
@@ -4151,6 +4234,40 @@ def cmd_open(args):
         new_tab(zid, "file", file=path, line=line)
     else:
         show_file(zid, os.environ["TMUX_PANE"], path, line)
+
+
+def web_address(word):
+    """A web address for `zidev open`: http(s) as it is, host:port (localhost:5173) with http://; else None."""
+    if re.match(r"https?://", word):
+        return word
+    if re.fullmatch(r"[\w.-]+:\d+(/\S*)?", word):
+        return "http://" + word
+    return None
+
+
+def cmd_web():
+    """A browser pane (ZI108): zidev.app lays the page over it. Elsewhere (iTerm) it shows the page's address;
+    ⏎ opens it in the default browser."""
+    pane = os.environ.get("TMUX_PANE", "")
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    while True:
+        url = tmux("show", "-pv", "-t", pane, "@zidev_file") or ""
+        sys.stdout.write("\033[?25l\033[2J\033[H\n  \033[1m◎ " + (url or "no page yet") + "\033[0m\n\n"
+                         "  \033[2mThe page shows in zidev.app. ⏎ opens it in your browser.\033[0m\n")
+        sys.stdout.flush()
+        if read_key() in ("\r", "\n") and url:
+            open_default(url)
+
+
+def cmd_web_seen(pane, url, title):
+    """zidev.app: the page in browser pane `pane` is at url now, titled title. A tab keeps it (saved, ZI108)."""
+    t = find_tab(pane)
+    tmux_all(["set", "-p", "-t", pane, "@zidev_file", url],
+             ["set", "-p", "-t", pane, "@zidev_label", title or tab_label("web", url)])
+    if t:
+        sync_tabs(t["project"])
+    with open(SWITCHED, "a"):  # the sidebars show the new title
+        os.utime(SWITCHED)
 
 
 def cmd_tab(args):
@@ -4170,6 +4287,10 @@ def cmd_tab(args):
     elif action == "close-key":  # cmd-w: the focused tab, else the preview, else the session (its Claude or
         # the sidebar focused); never a tab you don't see focused
         t = find_tab(pane)
+        if not t and tmux("display", "-p", "-t", pane, "#{@zidev_side}") in SIDES:  # Claude's terminal or browser
+            tmux("kill-pane", "-t", pane)
+            settle(session_windows().get(zid))
+            return
         if not (t and t["kind"] != "claude"):
             t = (floating_in(session_windows().get(zid)) if zid else None) or t
         if t and t["kind"] != "claude":
@@ -4204,6 +4325,10 @@ def cmd_tab(args):
         toggle_sidebar()
     elif action == "split":
         toggle_split(pane)
+    elif action == "webbar":
+        toggle_split(pane, "webbar")
+    elif action == "web" and zid:
+        new_tab(zid, "web", file="")
     elif action == "term" and zid:
         new_tab(zid, action)
     elif action == "new":  # cmd-n: a new session in this project
@@ -4224,11 +4349,11 @@ def cmd_tabsync():
 
 USER_KEYS = [("\x1b[5;30100~", "close-key"), ("\x1b[5;30101~", "split"), ("\x1b[5;30102~", "sidebar"),
              ("\x1b[5;30103~", "up"), ("\x1b[5;30104~", "down"), ("\x1b[5;30105~", "term"),
-             ("\x1b[5;30098~", "palette"), ("\x1b[5;30097~", "new")]
+             ("\x1b[5;30098~", "palette"), ("\x1b[5;30097~", "new"), ("\x1b[5;30096~", "webbar")]
 ZED_KEYS = {"context": "Terminal && screen == alt",  # tmux (zidev) uses the alternate screen; plain shells don't
             "bindings": {"cmd-w": ["terminal::SendText", USER_KEYS[0][0]],
                          "cmd-t": ["terminal::SendText", USER_KEYS[1][0]],
-                         "cmd-b": ["terminal::SendText", USER_KEYS[2][0]],
+                         "cmd-b": ["terminal::SendText", USER_KEYS[8][0]],
                          "cmd-up": ["terminal::SendText", USER_KEYS[3][0]],
                          "cmd-down": ["terminal::SendText", USER_KEYS[4][0]],
                          "cmd-shift-t": ["terminal::SendText", USER_KEYS[5][0]],
@@ -4240,7 +4365,8 @@ COPY = "if-shell -F '#{pane_in_mode}' 'send-keys -X copy-selection-and-cancel'"
 EDIT_KEYS = [(key, micro, other) for key, micro, other in (
     ("cmd-x", "C-x", COPY), ("cmd-c", "C-c", COPY),
     ("cmd-f", "C-f", "if-shell -F '#{m:*|#{@zidev_side}|*,|file|git|}' 'send-keys /'"),
-    ("cmd-a", "C-a", ""), ("cmd-s", "C-s", ""), ("cmd-z", "C-z", ""), ("cmd-shift-z", "C-y", ""),
+    ("cmd-s", "C-s", f"run-shell -b \"{shlex.join(self_argv('tab', 'sidebar'))}\""),  # ZI32: else the sidebar
+    ("cmd-a", "C-a", ""), ("cmd-z", "C-z", ""), ("cmd-shift-z", "C-y", ""),
     # micro reads no modified arrows from tmux (it types "1;3D"): alt-letters, bound in MICRO_BINDINGS
     ("alt-left", "M-b", "send-keys M-b"), ("alt-right", "M-f", "send-keys M-f"),  # a word
     ("alt-shift-left", "M-B", "send-keys M-b"), ("alt-shift-right", "M-F", "send-keys M-f"),
@@ -4274,7 +4400,9 @@ ZED_KEYS["bindings"].update({key: ["terminal::SendText", seq] for seq, key, _, _
 
 def install_tmux_hooks():
     me = shlex.join(self_argv())
-    tmux("set-hook", "-gu", "window-layout-changed")  # older versions
+    # ZI108: zidev.app lays its pages over their panes again when the layout, the window or the active pane change
+    tell = f"{shlex.quote(TELL_APP)} -p zidev.layout"
+    tmux("set-hook", "-g", "window-layout-changed", f"run-shell -b \"{tell}\"")
     tmux("set-hook", "-g", "pane-exited", f"run-shell -b \"{me} tabsync\"")
     # ZI32: a hidden sidebar floats just past its window's corner; a resized window would show it: away again
     tmux("set-hook", "-g", "window-resized",
@@ -4283,7 +4411,7 @@ def install_tmux_hooks():
     tmux("set-hook", "-g", "client-resized", f"run-shell -b \"{me} fit\"")  # every window at the view's size
     for hook in ("session-window-changed", "window-pane-changed", "client-session-changed", "client-attached",
                  "client-detached", "client-light-theme", "client-dark-theme"):
-        tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}\"")
+        tmux("set-hook", "-g", hook, f"run-shell -b \"touch {shlex.quote(SWITCHED)}; {tell}\"")
     tmux("bind", "-n", "C-q", *palette_popup("#{pane_id}"))  # the palette where cmd-k does not reach zidev
     # keys Zed sends for cmd-w / cmd-t while a terminal shows zidev (see ZED_KEYS)
     for n, (seq, action) in enumerate(USER_KEYS):
@@ -4986,7 +5114,7 @@ class Sidebar:
     def draw(self):
         self.scr.erase()
         h, w = self.scr.getmaxyx()
-        if w == 1:  # ZI32: hidden (cmd-b), out of sight: 1 empty cell
+        if w == 1:  # ZI32: hidden (cmd-s), out of sight: 1 empty cell
             self.rows, self.footer = {}, []
             self.scr.refresh()
             return
@@ -5104,7 +5232,7 @@ class Sidebar:
             ("↑ / ↓", "move"), ("⏎ / click", "show session (Claude) / tab; a project: its session used last"),
             ("→ / ←", "unfold / fold project or changes; ← on a row: up to its project"),
             ("esc", "drop the pick list"), ("right click", "menu: close, rename, …"), ("wheel", "scrolls the list"),
-            ("cmd-b", "hide / show the sidebar"), ("cmd-↑ / ↓", "item above / below"),
+            ("cmd-s", "hide / show the sidebar"), ("cmd-b", "browser next to Claude"), ("cmd-↑ / ↓", "item above / below"),
             ("cmd-t", "terminal next to Claude"), ("cmd-shift-t", "new terminal tab"), ("cmd-n", "new session"), ("cmd-w", "close tab / session"),
             ("ctrl-q", "palette too (terminals without zidev's keys)"), ("", ""), ("", "any key closes this")]
 
@@ -5187,7 +5315,7 @@ class Sidebar:
         self.put(y, tx, title, base | (curses.A_BOLD if attention else 0))
         self.put(y, w - len(label) - 1, label, base | (color if state == "waiting" else curses.A_DIM))
 
-    TAB_GLYPHS = {"term": "$", "git": "±", "file": "·"}
+    TAB_GLYPHS = {"term": "$", "git": "±", "file": "·", "web": "◎"}
 
     def draw_tab(self, y, w, t, base):
         """A project's tab, under its sessions; bright while a window shows it."""
@@ -5642,7 +5770,7 @@ class Sidebar:
         subprocess.Popen(["tmux", "-L", SOCKET, *menu], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def fix_width(self, drag=False):
-        """Keep the sidebar at its saved width; hidden (cmd-b), out of sight, except while it asks
+        """Keep the sidebar at its saved width; hidden (cmd-s), out of sight, except while it asks
         (ZI32). A resize while the window keeps its width is a drag of the border: that width is
         saved (for every session) instead."""
         hidden, asked = sidebar_hidden(), self.asks()
@@ -5982,7 +6110,7 @@ def cmd_apptest():
         sys.exit("zidev.app is not running (or not attached to zidev): open it first")
     check("cmd-cmd is live: Input Monitoring allowed, its event tap on",
           "inputMonitoring true" in head and "tap true" in head)
-    check("the app has zidev's keys (cmd-k, cmd-b, …)", int((re.findall(r" keys (\d+)", head) or ["0"])[0]) > 0)
+    check("the app has zidev's keys (cmd-k, cmd-s, …)", int((re.findall(r" keys (\d+)", head) or ["0"])[0]) > 0)
     back = tmux("display", "-p", "-c", client, "#{window_id}")
     text = "\\n".join(APPTEST_LINES)
     wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{SESSION}:", "sh -c 'exec cat'")
@@ -6262,7 +6390,7 @@ def cmd_selftest():
         check("server starts with the session window", wait(lambda: zid in wins()))
         skill = lambda: open(f"{root}/skill/SKILL.md").read() if os.path.exists(f"{root}/skill/SKILL.md") else ""
         check("start writes the agent skill (keys and CLI from this source)",
-              "name: zidev" in skill() and "rename-project" in skill() and "cmd-b" in skill() and SELF in skill())
+              "name: zidev" in skill() and "rename-project" in skill() and "cmd-s" in skill() and SELF in skill())
         check("ZI103: start links the repo's skills beside zidev's own",
               os.path.realpath(f"{root}/artifact") == os.path.join(HERE, "skills", "artifact"))
         check("ZI104: start links the repo's answer styles into the styles folder",
@@ -6613,7 +6741,7 @@ def cmd_selftest():
                     and t("display", "-p", "-t", f"{wid}.1", "#{pane_left}") == "0")
         width = side_w()
         z("tab", "sidebar", pane_of("term"))
-        check("cmd-b hides the sidebar: nothing of it shows", wait(hidden) and not keys_in())
+        check("cmd-s hides the sidebar: nothing of it shows", wait(hidden) and not keys_in())
         z("tab", "select", pane_of("claude"))
         check("it stays hidden on another tab", wait(lambda: main() == "claude") and wait(hidden))
         z("tab", "term", pane_of("claude"))
@@ -6636,7 +6764,7 @@ def cmd_selftest():
         check("after the question hidden again, the keys back in the tab",
               wait(hidden) and wait(lambda: not keys_in()))
         z("tab", "sidebar", pane_of("claude"))
-        check("cmd-b shows it again", wait(lambda: side_w() == width))
+        check("cmd-s shows it again", wait(lambda: side_w() == width))
         sides = lambda: t("list-panes", "-t", wid, "-F", "#{@zidev_side}").split()
         z("tab", "split", pane_of("claude"))
         check("cmd-t: a terminal next to Claude", wait(lambda: sides()[-2:] == ["claude", "split"]))
@@ -6651,6 +6779,46 @@ def cmd_selftest():
         check("shown again, its width as before", wait(lambda: t("display", "-p", "-t", f"{wid}.0", "#{pane_width}") == width))
         z("tab", "split", pane_of("claude"))
         check("cmd-t again: away", wait(lambda: "split" not in sides()))
+        # ZI108, ZI109: zidev.app's browser, next to Claude or as a tab
+        keys = json.loads(z("keys").stdout)
+        sidebar_key = next(seq for seq, key, _, _ in EDIT_KEYS if key == "cmd-s")
+        check("ZI110: cmd-b is the browser's key, cmd-s the sidebar's",
+              keys["cmd-b"] == USER_KEYS[8][0] and USER_KEYS[8][1] == "webbar" and keys["cmd-s"] == sidebar_key
+              and "tab sidebar" in t("list-keys", "-T", "root"))
+        z("open", "localhost:5173", extra={"TMUX_PANE": pane_of("claude")})
+        check("ZI109: zidev open URL: the browser next to Claude, with that page",
+              wait(lambda: sides()[-2:] == ["claude", "webbar"])
+              and t("show", "-pv", "-t", pane_of("webbar"), "@zidev_file") == "http://localhost:5173")
+        check("ZI108: zidev.app is told when the layout changes", wait(lambda: "zidev.layout" in told()))
+        z("tab", "webbar", pane_of("claude"))
+        wait(lambda: "webbar" not in sides())
+        z("tab", "webbar", pane_of("claude"))
+        check("ZI108: Browser next to Claude: right of Claude", wait(lambda: sides()[-2:] == ["claude", "webbar"]))
+        z("tab", "split", pane_of("claude"))
+        check("ZI108: with cmd-t's terminal: Claude, terminal, browser",
+              wait(lambda: sides()[-3:] == ["claude", "split", "webbar"]))
+        z("tab", "down", pane_of("claude"))
+        check("ZI108: another tab: the browser is away",
+              wait(lambda: main() == "term" and "webbar" not in sides()))
+        z("tab", "up", pane_of("term"))
+        check("ZI108: Claude again: back", wait(lambda: sides()[-3:] == ["claude", "split", "webbar"]))
+        z("tab", "close-key", pane_of("webbar"))
+        check("ZI108: cmd-w in the browser closes it, not the session",
+              wait(lambda: "webbar" not in sides()) and zid in wins() and not pane_of("webbar"))
+        z("tab", "close-key", pane_of("split"))
+        check("ZI108: cmd-w in cmd-t's terminal closes it, not the session",
+              wait(lambda: "split" not in sides()) and zid in wins() and not pane_of("split"))
+        z("open", "https://example.com/a", "--tab", extra={"TMUX_PANE": pane_of("claude")})
+        saved_web = lambda: [x.get("file") for x in read_json(f"{home}/sessions.json", {}).get("project_tabs", {})
+                             .get(os.path.realpath(proj), []) if x["kind"] == "web"]
+        check("ZI109: zidev open URL --tab: a browser tab with that page, saved",
+              wait(lambda: main() == "web") and wait(lambda: saved_web() == ["https://example.com/a"]))
+        z("web-seen", pane_of("web"), "https://example.com/b", "Example B")
+        check("ZI108: the page's title names the tab",
+              t("show", "-pv", "-t", pane_of("web"), "@zidev_label") == "Example B"
+              and saved_web() == ["https://example.com/b"])
+        z("tab", "close-key", pane_of("web"))
+        check("ZI108: cmd-w closes the browser tab", wait(lambda: main() != "web" and not saved_web()))
         z("tab", "down", pane_of("claude"))
         wait(lambda: main() == "term")
         z("tab", "git", pane_of("term"))
@@ -7916,6 +8084,10 @@ def main():
         cmd_view(*args[1:3])
     elif cmd == "open":
         cmd_open(args[1:])
+    elif cmd == "web":
+        cmd_web()
+    elif cmd == "web-seen":  # zidev.app: a page went to another address
+        cmd_web_seen(*args[1:4])
     elif cmd == "link":
         cmd_link(args[1:])
     elif cmd == "preview":

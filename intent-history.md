@@ -32,3 +32,4 @@ Replaced or dropped intents from `intent.md`, one dated line each, with what rep
 - **2026-12-01** — "Clicking a path or link that wraps over several lines … opens the whole thing." → ZI55: a double click, not a click (ZI102).
 - **2026-12-01** — "A bare file name … opens on click when exactly one file has it: …" → ZI56: a double click, not a click (ZI102).
 - **2026-12-01** — "A folder path … a click shows its tree in the preview." → ZI57: a double click, not a click (ZI102).
+- **2026-12-15** — "cmd-b hides / shows the sidebar" → ZI32: cmd-s; cmd-b opens the browser (ZI110).

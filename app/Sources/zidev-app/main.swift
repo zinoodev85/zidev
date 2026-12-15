@@ -358,8 +358,13 @@ func pressCmdV() {
 
 /// what `zsh <args>` prints
 func shellOutput(_ args: [String]) -> Data {
+    output(of: [shell] + args)
+}
+
+/// what a program prints (found on the PATH, as takeShellPath set it)
+func output(of args: [String]) -> Data {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: shell)
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     p.arguments = args
     let out = Pipe()
     p.standardOutput = out
@@ -447,10 +452,9 @@ final class ZidevView: LocalProcessTerminalView {
             let n = spec.split(separator: " ").compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             let plain = spec.contains("plain")  // "col row plain": a plain click, no cmd
             if n.count == 2, let win = window {
-                let scale = win.backingScaleFactor
-                let w = (font.advancement(forGlyph: font.glyph(withName: "W")).width * scale).rounded() / scale
-                let h = ceil(ceil((font.ascender - font.descender + font.leading) * lineSpacing) * scale) / scale
-                let p = convert(NSPoint(x: (CGFloat(n[0]) + 0.5) * w, y: bounds.height - (CGFloat(n[1]) + 0.5) * h), to: nil)
+                let cell = cellSize()
+                let p = convert(NSPoint(x: (CGFloat(n[0]) + 0.5) * cell.width,
+                                        y: bounds.height - (CGFloat(n[1]) + 0.5) * cell.height), to: nil)
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: plain ? [] : .command,
                                                   timestamp: 0, windowNumber: win.windowNumber, context: nil,
@@ -500,6 +504,14 @@ final class ZidevView: LocalProcessTerminalView {
             out += String(format: "%2d ", r) + (t.getLine(row: r)?.translateToString(trimRight: true) ?? "-") + "\n"
         }
         try? (out + below).write(toFile: dir + "probe-screen.txt", atomically: true, encoding: .utf8)
+    }
+
+    /// one cell's size, as SwiftTerm lays them out (its own is not public); row 0 at the top of the bounds
+    func cellSize() -> NSSize {
+        let scale = window?.backingScaleFactor ?? 2
+        let w = (font.advancement(forGlyph: font.glyph(withName: "W")).width * scale).rounded() / scale
+        let h = ceil(ceil((font.ascender - font.descender + font.leading) * lineSpacing) * scale) / scale
+        return NSSize(width: w, height: h)
     }
 
     /// cmd-shift-z, alt-left, cmd-/ : the name `zidev keys` uses for this key press
@@ -560,6 +572,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
     var look: NSKeyValueObservation?
     var keyWatch: Any?
     var clickWatch: Any?
+    var browsers: Browsers!
     var paletteArgv: [String] = []
     var drawStateChanges = 0  // how often drawing was switched (the probe shows it)
     var zidevEnded = false  // ZI79: zidev ended in the window; it starts again when the window shows
@@ -575,6 +588,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
         window.titlebarAppearsTransparent = true
         window.contentView = frame
         window.delegate = self
+        browsers = Browsers(term: term, host: frame)
         window.setFrameAutosaveName("zidev")
         if !window.setFrameUsingName("zidev") { window.center() }
         paint()
@@ -592,11 +606,13 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
                 return nil
             }
             FrameCap.lastInputNs = DispatchTime.now().uptimeNanoseconds
+            if self.browsers.withKeys() != nil { return self.pageKey(e) ? nil : e }
             return self.term.zidevKey(e) ? nil : e  // before the menu and the terminal see it
         }
         clickWatch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
             guard let self else { return e }
             if self.titleDoubleClick(e) { return nil }
+            if self.browsers.clicked(e) { return e }  // the page's own click
             return self.term.cmdClick(e) ? nil : e
         }
         if let key = configuredHotkey() {
@@ -612,6 +628,7 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
         listen("zidev.probe") { [weak self] in self?.probe() }
         listen("zidev.paste") { [weak self] in self?.pastePicked() }
         listen("zidev.show") { [weak self] in self?.show() }
+        listen("zidev.layout") { [weak self] in self?.browsers.refresh() }
         NSApp.activate(ignoringOtherApps: true)
         takeShellPath()  // before the keys and the palette: both ask zidev
         reloadKeys(tries: 30)
@@ -779,6 +796,21 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
         drawStateChanges += 1
     }
 
+    /// ZI108: a key while a page has the keys: the page's own (cmd-l, cmd-r, …), else zidev's tab keys; the rest
+    /// (cmd-c, typing) go to the page
+    func pageKey(_ e: NSEvent) -> Bool {
+        guard let page = browsers.withKeys(), let name = term.name(e) else { return false }
+        if page.key(name) { return true }
+        guard tabKeys.contains(name), let seq = term.keys[name] else { return false }
+        term.send(txt: seq)
+        return true
+    }
+
+    /// the pages lie on their panes' cells: after a resize, again
+    func windowDidResize(_ n: Notification) {
+        if n.object as AnyObject === window { browsers.refresh() }
+    }
+
     /// a click into another app closes the palette panel
     func windowDidResignKey(_ n: Notification) {
         if let p = panel, n.object as AnyObject === p { closePalette() }
@@ -816,7 +848,8 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
             p.selectNone()
         }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
-        term.probe(more: "panel \(panel != nil) front \(front) clips \(clips.index.count) frames \(FrameCap.drawn) skipped \(FrameCap.skipped)", below: below)
+        let pages = browsers.pages.values.filter { !$0.view.isHidden }.map { "\($0.pane)@\(Int($0.view.frame.minX)),\(Int($0.view.frame.minY)),\(Int($0.view.frame.width))x\(Int($0.view.frame.height))" }
+        term.probe(more: "panel \(panel != nil) front \(front) clips \(clips.index.count) frames \(FrameCap.drawn) skipped \(FrameCap.skipped) pages \(pages.joined(separator: ","))", below: below)
     }
 
     /// ZI78: zidev.app starts at login, once it is the one in Applications (`zidev app`); asked once, so
@@ -877,7 +910,13 @@ final class App: NSObject, NSApplicationDelegate, LocalProcessTerminalViewDelega
         app.addItem(withTitle: "Hide zidev", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit zidev", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu(title: "Edit")
+        // a page and its address row use these; in the terminal zidev's keys come first (keyWatch)
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(TerminalView.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let win = NSMenu(title: "Window")
         win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         win.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

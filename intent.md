@@ -238,11 +238,23 @@ New terminal (cmd-shift-t) opens a new terminal tab each time.
 ZI31 **A file open once.**
 A file is open at most once in the sidebar; opening it again shows its tab.
 
-ZI32 **Only cmd-b.**
-cmd-b hides / shows the sidebar; nothing else does. Hidden, nothing of it shows: clean, no stripe. Only while it asks something I started (rename, close, which file) it shows, then hides again.
+ZI32 **Only cmd-s.**
+cmd-s hides / shows the sidebar; nothing else does. Hidden, nothing of it shows: clean, no stripe. Only while it asks something I started (rename, close, which file) it shows, then hides again.
 
 ZI33 **cmd-↑ / cmd-↓.**
 cmd-↑ / cmd-↓ move between a project's items in the sidebar: Claude, terminals, files (not the changes tab).
+
+ZI108 **A browser in zidev.app.**
+zidev.app shows web pages itself: as a bar right of Claude, like the terminal, or as its own page in the sidebar.
+
+ZI109 **Claude opens pages there.**
+Claude can open a page in zidev's browser (`zidev open URL`), e.g. a dev server it started.
+
+ZI110 **cmd-b: the browser.**
+cmd-b opens / closes the browser next to Claude.
+
+ZI111 **Web links open in zidev.**
+A double click on a web link opens it in zidev's browser, not in Safari or Chrome.
 
 ## Changes and commits
 

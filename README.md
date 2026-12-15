@@ -31,7 +31,7 @@ Needs macOS and iTerm. Brings tmux, Python and the viewers (bat, delta, glow, mi
 
 **zidev.app**: zidev in a window of its own, with its own Dock icon. `brew install` brings it ready built (no Xcode tools needed); `zidev app` puts it
 into `~/Applications` and opens it (from source: `app/build.sh` first). Every cmd / alt key reaches zidev directly
-(no iTerm profile needed); its colors and font (MesloLGS NF, comes with it) are zidev's iTerm profile's, and Claude shows its real colors (zidev turns off its 256-color fallback in tmux), light or dark as macOS is; a double click on the title bar fills the screen; cmd-click on a `! command` runs it. Built on your Mac, it
+(no iTerm profile needed); its colors and font (MesloLGS NF, comes with it) are zidev's iTerm profile's, and Claude shows its real colors (zidev turns off its 256-color fallback in tmux), light or dark as macOS is; a double click on the title bar fills the screen; cmd-click on a `! command` runs it. It has a browser: cmd-b next to Claude, cmd-k "New browser tab", `zidev open URL`, or a double click on a web link (cmd-l address, cmd-r reload, cmd-[ / cmd-] back / forward). Built on your Mac, it
 runs without an Apple developer account. Closing it leaves the sessions running.
 
 ## Start
@@ -75,7 +75,8 @@ Cursor and scroll are the same in every window (`~/.zidev/view.json`): switching
 
 | key | |
 |---|---|
-| `cmd-b` | hide / show the sidebar |
+| `cmd-s` | hide / show the sidebar (in the editor: save) |
+| `cmd-b` | browser next to Claude (zidev.app) |
 | `cmd-↑` / `cmd-↓` | item above / below in the project: Claude, terminals, files (not the changes tab) |
 | `cmd-t` | terminal next to Claude (again: away) |
 | `cmd-shift-t` | new terminal tab under the project |
