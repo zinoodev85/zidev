@@ -6236,6 +6236,7 @@ def cmd_sidebar():
 
 FAKE_CLAUDE = """#!/bin/sh
 # stands in for claude: records its arguments, reports hook events like the real one
+[ "$1" = --version ] && { echo "fake 1.0"; exit 0; }  # doctor asks: no wait
 echo "$@" >> "$ZIDEV_HOME/claude-args"
 case " $* " in *" -p "*) echo "$ZIDEV_ID" > "$ZIDEV_HOME/helper-zidev-id"; echo '{"session_id": "helper-cid"}'; exit 0;; esac
 echo "$CLAUDE_CODE_NO_FLICKER" > "$ZIDEV_HOME/claude-flicker"
@@ -6251,6 +6252,7 @@ exec sleep 3600
 
 FAKE_QWEN = """#!/bin/sh
 # stands in for qwen: records its arguments and the settings file its hooks come from
+[ "$1" = --version ] && { echo "fake 1.0"; exit 0; }  # doctor asks: no wait
 echo "$@" >> "$ZIDEV_HOME/qwen-args"
 echo "$QWEN_CODE_SYSTEM_SETTINGS_PATH" > "$ZIDEV_HOME/qwen-settings"
 exec sleep 3600
@@ -6259,6 +6261,7 @@ exec sleep 3600
 FAKE_OPENCODE = """#!/bin/sh
 # stands in for opencode: records its arguments; `api GET PATH` answers with what the test wrote for that path,
 # `api POST PATH -d BODY` is recorded and accepted
+[ "$1" = --version ] && { echo "fake 1.0"; exit 0; }  # doctor asks: no wait
 if [ "$1" = api ] && [ "$2" = POST ]; then
     echo "$3 $5" >> "$ZIDEV_HOME/opencode-posts"
     echo '{"data": {"id": "inbox-1"}}'
@@ -6795,11 +6798,18 @@ def cmd_selftest():
             t("select-pane", "-t", pane)  # focused: the cursor shows
             t("send-keys", "-t", pane, *["Up"] * 30)
             time.sleep(0.5)
-            for _ in range(40):
+            direction = "Down"
+            for _ in range(80):
                 row = lit(pane)
                 if text in row:
                     return
-                t("send-keys", "-t", pane, "Down")
+                before = read_json(f"{home}/view.json", {}).get("item")  # the row the cursor is on, saved per key
+                t("send-keys", "-t", pane, direction)
+                if not wait(lambda: read_json(f"{home}/view.json", {}).get("item") != before, 2):
+                    if direction == "Up":
+                        return  # the first row: not there
+                    direction = "Up"  # the last row: it is above where the cursor started
+                    continue
                 wait(lambda: lit(pane) != row, 2)  # one step at a time: a slow redraw must not make it overshoot
 
         pane_of = lambda kind: next((p for p, k in (l.split(" ") for l in t(
