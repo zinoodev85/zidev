@@ -27,6 +27,7 @@ Answer in English.
     - **Shorter arming.**
       30 instead of 60 minutes, so fewer buyers meet the check.
     ```
+   In texts for GitLab, end the bold line with `\`, or GitLab joins the two lines into one.
 9. **Every file name is a link**, with an absolute `file://` target.
 
 ## Numbering and decisions
