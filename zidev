@@ -6299,6 +6299,7 @@ class Sidebar:
         sys.stdout.write("\x1b[?2004h")  # a paste comes bracketed, so it is told from keys
         sys.stdout.flush()
         woke, asked, stale = None, 0.0, True
+        kept = 0.0
         while True:
             # a tick looks only at the SWITCHED mark (no process); tmux is asked when it moved, after a
             # key, or every SHOWN_S / HIDDEN_S seconds
@@ -6308,6 +6309,9 @@ class Sidebar:
                 self.refresh()
                 if not self.visible:
                     self.draw()  # kept drawn, so a switch here shows it as it is
+            if not self.visible and time.time() - kept >= 15:  # file reads only, no process: the status page follows the session within 15 s
+                kept = time.time()
+                self.keep_status_current()
             if self.visible:
                 if self.my_id:
                     mark_seen(self.my_id)
