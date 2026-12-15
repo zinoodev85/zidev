@@ -6385,7 +6385,8 @@ class Sidebar:
                 or time.time() - self.hidden_at < float(read_json(CONFIG, {}).get("sidebar_park_s", 120))):
             return
         tmux("set", "-p", "-t", self.pane, "@zidev_parked", "1")
-        tmux("respawn-pane", "-k", "-t", self.pane, "exec sleep 2147483647")
+        # the parked pane asks for a wake itself first: a window shown meanwhile does not stay without a sidebar
+        tmux("respawn-pane", "-k", "-t", self.pane, f"{shlex.join(self_argv('sidebar-wake'))}; exec sleep 2147483647")
 
     def keep_status_current(self):
         """ZL9: its own session's status page made again when the session said more (also if a Stop hook got lost)."""
@@ -7882,11 +7883,11 @@ def cmd_selftest(args=()):
             side_cmd = lambda: t("display", "-p", "-t", f"{wid2}.0", "#{pane_start_command}")
             check("standby: hidden and in standby, its sidebar process ends (pane stays)",
                   wait(lambda: poke() or (status(zid_b).get("state") == "standby" and "sleep" in side_cmd()), 15)
-                  and "sidebar" not in side_cmd())
+                  and "sleep" in side_cmd())
             n_args = len(args().splitlines())
             t("select-window", "-t", wid2)
             check("standby: shown again, its sidebar is back and Claude starts",
-                  wait(lambda: "sidebar" in side_cmd() and len(args().splitlines()) == n_args + 1, 15))
+                  wait(lambda: "sleep" not in side_cmd() and len(args().splitlines()) == n_args + 1, 15))
             t("select-window", "-t", wid)
             write_json(f"{home}/config.json", conf)
             tree = subprocess.Popen(["sh", "-c", "sh -c \"sh -c 'sleep 30; : shell-snapshots' ; :\" ; :"])
