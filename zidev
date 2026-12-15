@@ -76,7 +76,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.30"
+VERSION = "0.1.31"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -2351,7 +2351,8 @@ def cmd_run(zid):
         opencode = s.get("agent") == "opencode"  # ZQ2: it makes the session of that id, or goes on with it
         if opencode:
             name = "opencode"
-            args = [shutil.which(OPENCODE) or OPENCODE, "--session", f"ses_{zid}"]
+            command = (s.get("env") or {}).get("ZIDEV_OPENCODE_COMMAND")  # e.g. a wrapper that runs it as another user
+            args = [command or shutil.which(OPENCODE) or OPENCODE, "--session", f"ses_{zid}"]
         if s.get("prompt") or forced:
             if s.get("prompt") and opencode:
                 args += ["--prompt", s["prompt"]]
