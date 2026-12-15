@@ -108,7 +108,7 @@ ZL1 **Links under the session.**
 A session lists its task's important links under it in the sidebar, like the MR row: MR, ticket (GitLab, Asana, Jira), mail, artifacts. A click opens it.
 
 ZL2 **Links from its todo.**
-A session working on a todo shows the todo's links and its saved mails.
+A session working on a todo shows the todo's links and its saved mails; only the project's first session shows them.
 
 ZL3 **Claude adds links.**
 Claude adds a link (`zidev link URL "label"`) when it publishes an artifact, opens an MR or finds the task's ticket.
@@ -117,7 +117,7 @@ ZL4 **Each session its own links.**
 Each session has its own set of links; the other sessions of its project do not show them.
 
 ZL5 **I can remove links.**
-I can remove a link from a session.
+I can remove a link from a session. A todo's link removed only hides in zidev; the todo file stays as it is.
 
 ## Sidebar
 
