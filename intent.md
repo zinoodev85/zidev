@@ -113,6 +113,12 @@ A session working on a todo shows the todo's links and its saved mails.
 ZL3 **Claude adds links.**
 Claude adds a link (`zidev link URL "label"`) when it publishes an artifact, opens an MR or finds the task's ticket.
 
+ZL4 **Each session its own links.**
+Each session has its own set of links; the other sessions of its project do not show them.
+
+ZL5 **I can remove links.**
+I can remove a link from a session.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

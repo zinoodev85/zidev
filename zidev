@@ -78,7 +78,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.33"
+VERSION = "0.1.34"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -123,11 +123,31 @@ def load_state():
     d.setdefault("collapsed", [])
     d.setdefault("changes_open", [])  # projects whose changed files show under the changes tab
     d.setdefault("commits_open", [])  # projects whose last commits show under the commits row
-    d.setdefault("links_open", [])  # projects whose links show under the links row (ZL1)
+    d.setdefault("links_open", [])  # sessions whose links show under the links row (ZL1)
     for s in d["sessions"]:  # the files pane became the commands bar
         if "files" in s:
             s["cmds"] = s.pop("files")
+    move_project_links(d)
     return d
+
+
+def move_project_links(d):
+    """ZL4: links were a project's (its folder as key), now each session has its own: the project's
+    first session gets them."""
+    links = d.get("links", {})
+    for cwd in [key for key in links if key.startswith("/")]:
+        moved = links.pop(cwd)
+        first = next((s["id"] for s in d["sessions"] if s["cwd"] == cwd), None)
+        if first:
+            links.setdefault(first, []).extend(moved)
+    d["links_open"] = [key for key in d["links_open"] if not key.startswith("/")]
+
+
+def forget_links(d, zid):
+    """ZL4: a session's links go with it."""
+    for key in ("links", "links_hidden"):
+        d.get(key, {}).pop(zid, None)
+    d["links_open"] = [key for key in d["links_open"] if key != zid]
 
 
 @contextlib.contextmanager
@@ -1191,6 +1211,7 @@ def close_session(zid, by="?"):
             stop_opencode(s)  # its work runs in opencode's server, not in the pane
     with edit_state() as d:
         d["sessions"] = [s for s in d["sessions"] if s["id"] != zid]
+        forget_links(d, zid)
     for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
         with contextlib.suppress(OSError):
             os.remove(path)
@@ -1276,19 +1297,34 @@ def todo_links():
 
 
 def cmd_link(args):
-    """ZL3: `zidev link URL ["label"]`: a link of the task, listed under this session's project in the sidebar."""
+    """ZL3, ZL4: `zidev link URL ["label"]`: a link of the task, listed under this session in the sidebar."""
     if not args:
-        sys.exit('usage (inside zidev): zidev link URL ["label"]')
+        sys.exit('usage (inside a zidev session): zidev link URL ["label"]')
     url = os.path.realpath(args[0]) if os.path.isfile(args[0]) else args[0]  # a file: where it is
     label = args[1].strip() if len(args) > 1 and args[1].strip() else url
-    cwd = this_project()
-    if cwd not in load_state()["projects"]:
-        sys.exit(f"not a zidev project: {cwd}")
+    zid = os.environ.get("ZIDEV_ID", "")
+    session = session_of(zid)
+    if not session:
+        sys.exit("not inside a zidev session: zidev link lists a link under its session")
     with edit_state() as d:
-        links = d.setdefault("links", {}).setdefault(cwd, [])
+        links = d.setdefault("links", {}).setdefault(zid, [])
         links[:] = [link for link in links if link["url"] != url]  # each once: a new label replaces the old
         links.append({"url": url, "label": label})
-    print(f"{label} → {project_name(cwd)}")
+        hidden = d.get("links_hidden", {}).get(zid, [])
+        if url in hidden:  # removed before (ZL5): back
+            hidden.remove(url)
+    print(f"{label} → {title_of(session, read_status(zid))}")
+
+
+def remove_link(zid, url):
+    """ZL5: a link off its session. One zidev link added is gone; one from its todo stays hidden (the todo
+    file is not changed)."""
+    with edit_state() as d:
+        added = d.get("links", {}).get(zid, [])
+        added[:] = [link for link in added if link["url"] != url]
+        hidden = d.setdefault("links_hidden", {}).setdefault(zid, [])
+        if url not in hidden:
+            hidden.append(url)
 
 
 def cmd_rename_project(args):
@@ -1505,10 +1541,12 @@ def remove_project(cwd):
     with edit_state() as d:
         d["projects"] = [p for p in d["projects"] if p != cwd]
         d["sessions"] = [s for s in d["sessions"] if s["cwd"] != cwd]
-        for key in ("project_tabs", "names", "to_merge", "review", "links"):
+        for key in ("project_tabs", "names", "to_merge", "review"):
             d.get(key, {}).pop(cwd, None)
-        for key in ("changes", "changes_open", "commits_open", "links_open", "asleep"):
+        for key in ("changes", "changes_open", "commits_open", "asleep"):
             d[key] = [c for c in d.get(key, []) if c != cwd]
+        for zid in zids:
+            forget_links(d, zid)
     for zid in zids:
         log_close(zid, "remove_project")
         for path in (f"{STATUS_DIR}/{zid}.json", f"{SEEN_DIR}/{zid}"):
@@ -4932,19 +4970,16 @@ class Sidebar:
         self.select(key)
 
     def add_project(self, cwd, sessions):
-        """A project's rows: the project; unfolded, its sessions, its MR (ZI91), its links (ZL1) and its tabs."""
+        """A project's rows: the project; unfolded, its sessions with their links (ZL1), its MR (ZI91) and its tabs."""
         self.items.append(("project", cwd))
         if cwd in self.data["collapsed"]:
             return
-        self.items += [("session", s) for s in sessions]  # a session is its Claude
+        for s in sessions:  # a session is its Claude
+            self.items.append(("session", s))
+            self.add_links(s, todo=s is sessions[0])
         url = self.data.get("to_merge", {}).get(cwd)
         if url:  # in To Be Merged: its MR
             self.items.append(("mr", {"project": cwd, "url": url}))
-        links = self.links_of(cwd)
-        if links:  # ZL1: folded at first, ↗ N links
-            self.items.append(("links", {"project": cwd, "n": len(links)}))
-            if cwd in self.data["links_open"]:
-                self.items += [("link", {"project": cwd, **link}) for link in links]
         for t in project_tabs(cwd, self.tabs):  # shared by its sessions
             self.items.append(("tab", t))
             if t["kind"] == "git":  # its changed files under it, when unfolded
@@ -4955,13 +4990,25 @@ class Sidebar:
                 if cwd in self.data["commits_open"]:
                     self.items += [("commit", (t, sha, subject)) for sha, subject in recent_commits(cwd)]
 
-    def links_of(self, cwd):
-        """ZL1: a project's links: its todo's (ZL2), then the ones zidev link added (ZL3); each once, not its MR
-        when the MR row shows it."""
-        mr = self.data.get("to_merge", {}).get(cwd)
-        seen = {mr} if mr else set()
+    def add_links(self, s, todo):
+        """ZL1, ZL4: a session's links right under it, folded at first: ↗ N links."""
+        links = self.links_of(s, todo)
+        if not links:
+            return
+        self.items.append(("links", {"project": s["cwd"], "zid": s["id"], "n": len(links)}))
+        if s["id"] in self.data["links_open"]:
+            self.items += [("link", {"project": s["cwd"], "zid": s["id"], **link}) for link in links]
+
+    def links_of(self, s, todo):
+        """ZL4: a session's links: its project's todo's (ZL2) when todo is set (its first session), then the ones
+        zidev link added in it (ZL3); each once, not its MR when the MR row shows it, not the removed ones (ZL5)."""
+        mr = self.data.get("to_merge", {}).get(s["cwd"])
+        seen = set(self.data.get("links_hidden", {}).get(s["id"], []))
+        if mr:
+            seen.add(mr)
+        todo_links = self.todo_links.get(os.path.realpath(s["cwd"]), []) if todo else []
         links = []
-        for link in self.todo_links.get(os.path.realpath(cwd), []) + self.data.get("links", {}).get(cwd, []):
+        for link in todo_links + self.data.get("links", {}).get(s["id"], []):
             if link["url"] not in seen:
                 seen.add(link["url"])
                 links.append(link)
@@ -5013,8 +5060,9 @@ class Sidebar:
                       v["at"] if kind in ("pick", "pickmore") else
                       (v[0]["pane"], v[2]) if kind == "change" else
                       (v[0]["pane"], v[1]) if kind == "commit" else
-                      (v["project"], v["url"]) if kind == "link" else
-                      v["project"] if kind in ("mr", "links") else v["pane"])
+                      (v["zid"], v["url"]) if kind == "link" else
+                      v["zid"] if kind == "links" else
+                      v["project"] if kind == "mr" else v["pane"])
 
     def session_of_item(self, kind, v):
         """The session a row's t / c open in: its own; a project or tab row: here()."""
@@ -5273,12 +5321,12 @@ class Sidebar:
         self.put(y, tx, f"MR !{mr['url'].rstrip('/').rsplit('/', 1)[-1]}"[: w - tx - 1], base | curses.A_DIM)
 
     def draw_links(self, y, w, links, base):
-        """ZL1: the links row under a project's sessions: how many, folds open on them."""
+        """ZL1: the links row under a session: how many, folds open on them."""
         gx, tx = (1, 3) if w < 20 else (3, 5)
         n = links["n"]
         self.put(y, gx, "↗", base | curses.A_DIM)
         self.put(y, tx, f"{n} link{'s' if n > 1 else ''}"[: w - tx - 1], base | curses.A_DIM)
-        self.put(y, w - 3, "▾" if links["project"] in self.data["links_open"] else "▸", base | curses.A_DIM)
+        self.put(y, w - 3, "▾" if links["zid"] in self.data["links_open"] else "▸", base | curses.A_DIM)
 
     def draw_link(self, y, w, link, base):
         """ZL1: one link under the links row; a click opens it."""
@@ -5470,12 +5518,12 @@ class Sidebar:
         elif kind == "group":  # ⏎ or a click folds it (ZI90, ZI99)
             self.fold_group(v)
         elif kind == "links":  # ⏎ or a click folds it (ZL1)
-            self.fold_changes(v["project"], "links_open")
+            self.fold_changes(v["zid"], "links_open")
         elif kind == "link" and os.path.isfile(v["url"]):  # a saved mail (ZL2): the preview, in its session's window
-            s = self.here(v["project"])
-            if s and self.windows.get(s["id"]):
-                show_window(self.windows[s["id"]])
-                show_file(s["id"], f"{self.windows[s['id']]}.0", v["url"])
+            wid = self.windows.get(v["zid"])
+            if wid:
+                show_window(wid)
+                show_file(v["zid"], f"{wid}.0", v["url"])
             else:
                 self.message = "no session: n starts one"
         elif kind in ("mr", "link"):  # ZI91, ZL1: in the browser
@@ -5526,12 +5574,15 @@ class Sidebar:
             return v not in self.data["collapsed"]
         if kind == "group":
             return bool(self.data.get(self.GROUP_OPEN[v]))
-        if kind in ("commits", "links") or kind == "tab" and v["kind"] == "git":
+        if kind == "links":
+            return v["zid"] in self.data["links_open"]
+        if kind == "commits" or kind == "tab" and v["kind"] == "git":
             return v["project"] in self.data[self.FOLDS[kind]]
         return None
 
     def fold_changes(self, cwd, key="changes_open"):
-        """Fold / unfold a project's changed files (or, key commits_open, its last commits)."""
+        """Fold / unfold a project's changed files (or, key commits_open, its last commits; key links_open:
+        cwd is a session, its links)."""
         with edit_state() as d:
             if cwd in d[key]:
                 d[key].remove(cwd)
@@ -5624,7 +5675,7 @@ class Sidebar:
             elif kind == "group":
                 self.fold_group(v)
             else:
-                self.fold_changes(v["project"], self.FOLDS[kind])
+                self.fold_changes(v["zid"] if kind == "links" else v["project"], self.FOLDS[kind])
         elif ch in (10, 13, curses.KEY_ENTER) and kind:
             self.open((kind, v))
         elif ch == curses.KEY_LEFT and kind and kind not in ("project", "group", "asleep") and "pick" not in kind:  # up to its project, folded
@@ -5665,6 +5716,8 @@ class Sidebar:
             if ch == ord("X") or not n or self.confirm(
                     f"remove {project_name(v)[:14]} and {n} session{'s' * (n > 1)}?", "x"):
                 remove_project(v)
+        elif ch in (ord("x"), ord("X")) and kind == "link":  # ZL5: Remove
+            remove_link(v["zid"], v["url"])
         elif ch == ord("b") and kind == "project":  # ZI92: Back to projects, out of To Be Merged
             with edit_state() as d:
                 d.get("to_merge", {}).pop(v, None)
@@ -5744,7 +5797,7 @@ class Sidebar:
         elif bstate & (curses.BUTTON3_PRESSED | curses.BUTTON3_CLICKED) and y in self.rows and not self.help:
             self.context_menu(x, y)
 
-    CONTEXT = {"tab": [("Close", "x", "X")],  # (name, shortcut shown, key sent: X / A act without asking)
+    CONTEXT = {"tab": [("Close", "x", "X")], "link": [("Remove", "x", "X")],  # (name, shortcut shown, key sent: X / A act without asking)
                "session": [("Rename", "r", "r"), ("Restart Claude", "R", "R"), ("Close", "x", "X")],
                "project": [("Rename", "r", "r"), ("New session", "n", "n"), ("New Qwen session", "q", "q"),
                            ("New opencode session", "o", "o"),
@@ -7648,7 +7701,7 @@ esac
                     "- [its MR](https://gitlab.test/mr/1)\n\n## Anhänge\n- [Mail from the museum](email1.md)\n"
                     "- [Kickoff](kickoff.md)\n")
         check("ZL1, ZL2: the todo's links under its session, folded: ↗ 2 links (its MR has its own row, no kickoff)",
-              wait(lambda: row_of("MR !1") < row_of("2 links") and row_of("Ticket 7") == -1))
+              wait(lambda: row_of("proj4") < row_of("2 links") < row_of("MR !1") and row_of("Ticket 7") == -1))
         mouse_click(side, 6, row_of("2 links"))
         check("ZL1: a click unfolds it: its links",
               wait(lambda: row_of("2 links") < row_of("Ticket 7") < row_of("Mail from the museum")))
@@ -7665,6 +7718,29 @@ esac
         r = z("link", "https://artifacts.test/report", "The report", extra={"ZIDEV_ID": zid4})
         check("ZL3: zidev link adds one under its session",
               r.returncode == 0 and wait(lambda: row_of("3 links") < row_of("The report")))
+        z("new", proj4, "--title", "second-in-proj4")
+        t("select-window", "-t", wid)
+        zid5 = next(x["id"] for x in json.load(open(f"{home}/sessions.json"))["sessions"]
+                    if x["cwd"] == proj4 and x["id"] != zid4)
+        z("link", "https://artifacts.test/other", "Other report", extra={"ZIDEV_ID": zid5})
+        check("ZL4: a link added in another session of the project shows only under that one",
+              wait(lambda: row_of("3 links") < row_of("second-in-proj4") < row_of("1 link") < row_of("MR !1")))
+        z("close", zid5)
+        t("select-window", "-t", wid)
+
+        def remove_link(label):  # Remove on its right-click menu
+            seen = os.path.getsize(f"{root}/client.out")
+            mouse_click(side, 9, row_of(label), button=2)
+            wait(lambda: b"Remove" in open(f"{root}/client.out", "rb").read()[seen:])
+            client.stdin.write(b"x")
+            client.stdin.flush()
+        todo_before = open(f"{todo}/todo.md").read()
+        remove_link("Ticket 7")
+        check("ZL5: Remove on a todo's link: gone from its session, the todo unchanged",
+              wait(lambda: row_of("Ticket 7") == -1 and row_of("2 links") >= 0)
+              and open(f"{todo}/todo.md").read() == todo_before)
+        remove_link("The report")
+        check("ZL5: Remove on an added link: gone", wait(lambda: row_of("The report") == -1 and row_of("1 link") >= 0))
         mouse_click(side, 3, row_of("proj4"), button=2)
         check("ZI92: right click on it: Back to projects in its menu",
               wait(lambda: b"Back to projects" in open(f"{root}/client.out", "rb").read()))

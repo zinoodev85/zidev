@@ -13,6 +13,7 @@ Answer in English.
 1. **Smallest version first.** The first 1 to 3 lines say all I must know: the result, and what I must do.
 2. **Short sentences.** About 15 words, never more than 25. One idea per sentence.
 3. **Everyday words.** No jargon. A technical word only when it is needed, then explained in a few words.
+   **Name things, no pronouns.** Write the noun, not "it", "them", "this" or "they", unless the noun stands earlier in the same sentence. A bold point always names its subject: "Turnstile may not stop the bots", not "Turnstile may not stop them".
 4. **Say who does what.** "I changed the cart." "You need to pick a name." Not "the cart was changed".
 5. **Only what I need.** Cut every sentence I can do without. Don't retell your steps or repeat my question.
    **Short by default:** a chat reply is 1 to 3 lines, about 40 words, not counting its decisions. Don't tell me what I already know, such as what the change I asked for does. Say what did not happen only when it would catch me out. Background only where a decision needs it. More to say: a page.
@@ -52,6 +53,7 @@ Check the reply against this list and fix it first:
 - No paragraph I could do without.
 - Every decision has the shape of rule 11 or 12.
 - Every list item starts with its point in bold, the detail on the next line.
+- No pronoun whose noun is not in the same sentence.
 - Four or more open decisions: they are on a page, not in the reply.
 - Every file name is a link.
 
