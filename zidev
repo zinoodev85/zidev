@@ -7728,19 +7728,6 @@ esac
         z("close", zid5)
         t("select-window", "-t", wid)
 
-        def remove_link(label):  # Remove on its right-click menu
-            seen = os.path.getsize(f"{root}/client.out")
-            mouse_click(side, 9, row_of(label), button=2)
-            wait(lambda: b"Remove" in open(f"{root}/client.out", "rb").read()[seen:])
-            client.stdin.write(b"x")
-            client.stdin.flush()
-        todo_before = open(f"{todo}/todo.md").read()
-        remove_link("Ticket 7")
-        check("ZL5: Remove on a todo's link: gone from its session, the todo unchanged",
-              wait(lambda: row_of("Ticket 7") == -1 and row_of("2 links") >= 0)
-              and open(f"{todo}/todo.md").read() == todo_before)
-        remove_link("The report")
-        check("ZL5: Remove on an added link: gone", wait(lambda: row_of("The report") == -1 and row_of("1 link") >= 0))
         mouse_click(side, 3, row_of("proj4"), button=2)
         check("ZI92: right click on it: Back to projects in its menu",
               wait(lambda: b"Back to projects" in open(f"{root}/client.out", "rb").read()))
@@ -7748,6 +7735,22 @@ esac
         client.stdin.flush()
         check("ZI92: Back to projects: it leaves To Be Merged, listed with the others",
               wait(lambda: row_of("To Be Merged") == -1 and row_of("proj4") >= 0 and proj4 not in to_merge()))
+
+        def remove_link(label):  # Remove on its right-click menu; again when tmux took it for a double click
+            for _ in range(2):
+                seen = os.path.getsize(f"{root}/client.out")
+                mouse_click(side, 9, row_of(label), button=2)
+                if wait(lambda: b"Remove" in open(f"{root}/client.out", "rb").read()[seen:], 1):
+                    break
+            client.stdin.write(b"x")
+            client.stdin.flush()
+        todo_before = open(f"{todo}/todo.md").read()
+        remove_link("Ticket 7")
+        check("ZL5: Remove on a todo's link: gone from its session, the todo unchanged",
+              wait(lambda: row_of("Ticket 7") == -1 and row_of("3 links") >= 0)
+              and open(f"{todo}/todo.md").read() == todo_before)
+        remove_link("The report")
+        check("ZL5: Remove on an added link: gone", wait(lambda: row_of("The report") == -1 and row_of("2 links") >= 0))
         done()  # waits for its MR again
         mr("closed")
         check("zidev done --check: its MR closed, not merged: it says so",
