@@ -3,7 +3,7 @@
 What each feature does, exactly, and the check that proves it. `intent.md` says why; this says what.
 A feature is done when its row here has a passing check. Change the row first, then the code.
 
-Checks: **self** = `zidev selftest` (throwaway tmux server, ~3 min) · **app** = `zidev apptest` (the running
+Checks: **self** = `zidev selftest` (throwaway tmux server, ~3 min; `--only PART,…` runs some parts and what they need) · **app** = `zidev apptest` (the running
 zidev.app, through its probe) · **hand** = no automatic check yet: try it, then make it one.
 
 ## Sidebar

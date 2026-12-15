@@ -139,7 +139,7 @@ One fuzzy list: package scripts (pnpm / yarn / bun / npm from the lockfile), `ma
 | `zidev reload` | load new code; Claude and terminals keep running |
 | `zidev doctor` | check tools, hook settings, state |
 | `zidev logs [-f]` | error log |
-| `zidev selftest` | end-to-end test on a throwaway tmux server with a fake Claude |
+| `zidev selftest [--only PART,…]` | end-to-end test on a throwaway tmux server with a fake Claude; `--only status,mr` runs those parts (and the ones they need) in seconds |
 
 ## Developing
 
