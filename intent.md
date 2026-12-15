@@ -134,6 +134,9 @@ A background session keeps the status page up to date; the open page updates by 
 ZL10 **Status page opens next to Claude.**
 A click on the status link opens the page in the browser next to Claude.
 
+ZL11 **Sidebar links open in zidev.**
+A link in the sidebar opens in zidev itself, as a full page.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

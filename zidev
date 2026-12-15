@@ -5718,8 +5718,8 @@ class Sidebar:
                 show_file(v["zid"], f"{wid}.0", v["url"])
             else:
                 self.message = "no session: n starts one"
-        elif kind in ("mr", "link"):  # ZI91, ZL1: in the browser
-            open_default(v["url"])
+        elif kind in ("mr", "link"):  # ZI91, ZL1, ZL11
+            self.open_page(v)
         elif kind in ("tab", "change", "commit"):  # in this window when it is the project's
             t = v[0] if kind in ("change", "commit") else v
             s = self.here(t["project"])
@@ -5740,6 +5740,22 @@ class Sidebar:
                     with edit_state() as d:
                         if t["project"] not in d["changes_open"]:
                             d["changes_open"].append(t["project"])
+
+    def open_page(self, v):
+        """ZL11: a link of the sidebar as a page of its own in zidev's browser, in its session's window; a tab
+        showing that address already is reused. Outside zidev.app (no browser) the default browser."""
+        s = session_of(v["zid"]) if "zid" in v else self.here(v["project"])
+        wid = s and self.windows.get(s["id"])
+        if not wid or not clicked_in_app():
+            open_default(v["url"])
+            return
+        shown = next((t for t in self.tabs if t["kind"] == "web" and t["project"] == s["cwd"]
+                      and t["file"] == v["url"]), None)
+        if shown:
+            select_tab(shown["pane"], s["id"])
+        else:
+            new_tab(s["id"], "web", file=v["url"])
+        show_window(wid)
 
     def fold(self, cwd, folded=None):
         """Fold / unfold a project's rows (None: the other way round); its session keeps running."""
