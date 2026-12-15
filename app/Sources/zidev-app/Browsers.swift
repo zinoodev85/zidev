@@ -60,6 +60,8 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
     let pane: String
     let view = NSView()
     let field = NSTextField()
+    let signInKey = NSButton(title: "🔑", target: nil, action: nil)  // ZI112: sign in with 1Password
+    let placeholder = "address or search  (cmd-l)"
     let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     /// the address tmux has for the pane: as last read, or as last told
     var address = ""
@@ -75,12 +77,17 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = NSFont(name: "MesloLGS-NF-Regular", size: 13) ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
-        field.placeholderString = "address or search  (cmd-l)"
+        field.placeholderString = placeholder
+        signInKey.isBordered = false
+        signInKey.target = self
+        signInKey.action = #selector(signIn(_:))
+        signInKey.toolTip = "Sign in with 1Password (cmd-\\)"
         field.delegate = self
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
         view.addSubview(field)
+        view.addSubview(signInKey)
         view.addSubview(web)
         watches = [web.observe(\.url) { [weak self] _, _ in self?.moved() },
                    web.observe(\.title) { [weak self] _, _ in self?.moved() }]
@@ -90,7 +97,9 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
     func place(_ rect: NSRect, row: CGFloat) {
         view.frame = rect
         let fieldHeight = min(row, rect.height)
-        field.frame = NSRect(x: 6, y: rect.height - fieldHeight + (fieldHeight - 17) / 2, width: max(0, rect.width - 12), height: 17)
+        let fieldY = rect.height - fieldHeight + (fieldHeight - 17) / 2
+        field.frame = NSRect(x: 6, y: fieldY, width: max(0, rect.width - 40), height: 17)
+        signInKey.frame = NSRect(x: rect.width - 30, y: rect.height - fieldHeight, width: 24, height: fieldHeight)
         web.frame = NSRect(x: 0, y: 0, width: rect.width, height: rect.height - fieldHeight)
     }
 
@@ -119,6 +128,7 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
         case "cmd-r": web.reload()
         case "cmd-[": web.goBack()
         case "cmd-]": web.goForward()
+        case "cmd-\\": signIn(nil)
         default: return false
         }
         return true

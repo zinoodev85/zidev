@@ -256,6 +256,9 @@ cmd-b opens / closes the browser next to Claude.
 ZI111 **Web links open in zidev.**
 A double click on a web link opens it in zidev's browser, not in Safari or Chrome.
 
+ZI112 **1Password in the browser.**
+I sign in with 1Password in zidev's browser.
+
 ## Changes and commits
 
 ZI34 **One file's diff at a time.**
