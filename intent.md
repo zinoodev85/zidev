@@ -146,6 +146,18 @@ The status page is made and updated fast; its helper runs on Haiku.
 ZL14 **zidev hosts artifacts.local.de.**
 zidev makes sure https://artifacts.local.de/ works and serves its files locally itself.
 
+ZL15 **The status page shows the work's data.**
+While the user chats with a session, its status page keeps the important data current: charts, tiles, tables. The background helper (Haiku) fills them. A results table comes with a summary that makes it understandable: how many of each kind, what it means. Its rows come from the results file itself, all of them, not retyped by the helper. Every table can be sorted, filtered and any column shown as a chart.
+
+ZL16 **Comment on the status page.**
+I select text on the status page and write a comment about it; the session gets it. When I ask for more info or a report, the session puts it into that part of the page; otherwise it does what I ask.
+
+ZL17 **The session knows its status page.**
+The session knows it has a status page and where it is. When I write about the page, the session edits it directly, and what it wrote stays there.
+
+ZL18 **Pick the status page's model by seeing it.**
+I can have Haiku and Sonnet make the same status page and see them side by side, then switch the model that makes it. The page itself says which model made it, how long it took and what it cost, and I can switch the model right there.
+
 ## Sidebar
 
 ZI10 **No tab bar.**

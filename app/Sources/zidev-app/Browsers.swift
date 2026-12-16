@@ -177,7 +177,8 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDeleg
     /// ZL12: what an artifact page sends (Submit, a question about it) is typed into its session's Claude
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let text = body["text"] as? String, !text.isEmpty else { return }
-        DispatchQueue.global().async { _ = output(of: ["zidev", "page-say", self.pane, text]) }
+        let url = message.frameInfo.request.url?.absoluteString ?? ""  // a status page goes to its own session (ZL16)
+        DispatchQueue.global().async { _ = output(of: ["zidev", "page-say", self.pane, text, url]) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -224,8 +225,10 @@ let pageSays = """
 if (window.artifactLive === undefined) {
   const send = (text) => Promise.resolve(window.webkit.messageHandlers.zidev.postMessage({ text }));
   window.artifactLive = {
+    zidev: true,  // ZL16: no comment box of its own; the page draws one
     submit: ({ text }) => send(text),
-    ask: ({ about, selected, comment }) => send([comment, about, selected ? "“" + selected + "”" : ""].filter(Boolean).join("\\n")),
+    ask: ({ about, selected, comment }) => send("Comment on the status page" + (about ? ", at “" + about + "”" : "") +
+      (selected ? ", on the text “" + selected + "”" : "") + ": " + comment),
   };
 }
 """

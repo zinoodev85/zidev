@@ -82,6 +82,7 @@
     border: 0; background: none; padding: 0; margin-top: 6px;
     color: var(--violet-strong); font-size: 14px; font-weight: 600;
   }
+  .detail.explaining { color: var(--muted); font-style: italic; }
   .detail { margin: 10px 0 0; padding: 14px 16px; border-radius: 16px; background: var(--background); }
   .figure { margin-top: 18px; }
   .figure svg { max-width: 100%; height: auto; }
@@ -227,6 +228,66 @@
   @media (min-width: 1140px) {
     body.side-on main, body.side-on .bar-inner { margin-left: max(290px, calc((100vw - 820px) / 2)); }
   }
+  /* Data cards (page.data): tiles, bars, a split, column and line charts, tables */
+  .data > * + * { margin-top: 16px; }
+  .data-lead { margin: 0 0 12px; color: var(--muted); }
+  .d-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .d-tile { border-radius: 18px; padding: 14px 16px; }
+  :where(.d-tile) { background: var(--background); color: var(--ink); }
+  .d-tile .label { font-size: 13px; font-weight: 600; opacity: .8; }
+  .d-tile .value { font-size: 30px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+  .d-tile .small { font-size: 13px; color: var(--muted); }
+  .d-bars { display: grid; gap: 8px; }
+  .d-bar { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 12px; align-items: center; font-size: 14px; }
+  .d-bar > span:first-child { overflow-wrap: anywhere; }
+  .d-track { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .d-track i { display: block; height: 18px; min-width: 2px; border-radius: 0 4px 4px 0; }
+  .d-track b, .d-legend b { font-weight: 600; font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .d-split { display: flex; gap: 2px; height: 26px; }
+  .d-split > i { min-width: 2px; }
+  .d-split > i:first-child { border-radius: 6px 0 0 6px; }
+  .d-split > i:last-child { border-radius: 0 6px 6px 0; }
+  .d-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+  .d-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+  .d-chart { width: 100%; }
+  .d-chart svg { display: block; overflow: visible; }
+  .d-chart text { font: 12px Inter, system-ui, sans-serif; fill: var(--muted); }
+  .d-chart .grid { stroke: #ebe7f0; }
+  .d-chart .end { fill: var(--ink); font-weight: 600; }
+  .d-table { overflow-x: auto; }
+  .d-table table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .d-table th, .d-table td { padding: 7px 10px; border-bottom: 1px solid #ebe7f0; text-align: left; }
+  .d-table th { font-size: 13px; color: var(--muted); font-weight: 600; }
+  .d-table .d-num { text-align: right; }
+  .d-table td a { overflow-wrap: break-word; }
+  .d-kinds { margin: 8px 0 12px; font-size: 15px; } .d-kinds small { color: var(--muted); }
+  .d-kinds button { border: 1px solid transparent; border-radius: 999px; padding: 3px 10px; margin-left: -10px; background: none; font: inherit; color: inherit; cursor: pointer; }
+  .d-kinds button:hover { background: #f3f0f6; }
+  .d-kinds button[aria-pressed="true"] { background: white; border-color: var(--ink); }
+  .d-tools { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
+  .d-tools input { flex: 0 1 280px; border: 1px solid #e4e0ea; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 14px; background: white; }
+  .d-shown { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .d-colchart:not(:empty) { margin: 4px 0 16px; padding: 12px 14px; border-radius: 14px; background: #fbf9f6; }
+  .d-charthead { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .d-th { display: inline-flex; align-items: center; gap: 4px; }
+  .d-sort { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: inherit; }
+  .d-sort:hover, th[aria-sort="ascending"] .d-sort, th[aria-sort="descending"] .d-sort { color: var(--ink); }
+  .d-chartbtn { border: 0; border-radius: 6px; padding: 1px 4px; background: none; font-size: 9px; letter-spacing: -1px; color: #b9b3c4; cursor: pointer; }
+  .d-chartbtn:hover { color: var(--ink); background: #f3f0f6; }
+  .d-chartbtn[aria-pressed="true"] { color: white; background: var(--violet-strong); }
+  .d-table td.d-none { text-align: center; color: var(--muted); padding: 18px; }
+  /* Select text, comment on it (zidev.app) */
+  .zc-box { position: absolute; z-index: 1000; font: 14px/1.45 Inter, system-ui, sans-serif; color: var(--ink); }
+  .zc-button { border: 0; border-radius: 999px; padding: 6px 14px; background: var(--ink); color: white; font-weight: 600; cursor: pointer; box-shadow: 0 6px 18px rgba(38,35,56,.25); }
+  .zc-composer { width: min(340px, calc(100vw - 24px)); background: white; border-radius: 18px; padding: 12px; box-shadow: 0 12px 32px rgba(38,35,56,.18); }
+  .zc-composer textarea { display: block; width: 100%; min-height: 72px; margin: 0 0 8px; border: 1px solid #e4e0ea; border-radius: 12px; padding: 8px 10px; font: inherit; background: #fbf9f6; resize: vertical; }
+  .zc-composer p { margin: 0; }
+  .zc-send { border: 0; border-radius: 999px; padding: 7px 16px; background: var(--violet-strong); color: white; font: inherit; font-weight: 600; cursor: pointer; }
+  .d-table tr[class] { color: var(--ink); }
+  .d-table tr[class] td:first-child { box-shadow: inset 4px 0 0 var(--row-strong); }
+  .d-table tr.violet { --row-strong: var(--violet-strong); } .d-table tr.mint { --row-strong: var(--mint-strong); }
+  .d-table tr.peach { --row-strong: var(--peach-strong); } .d-table tr.sky { --row-strong: var(--sky-strong); }
+  .d-table tr.butter { --row-strong: var(--butter-strong); } .d-table tr.rose { --row-strong: var(--rose-strong); }
 </style>
 </head>
 <body>
@@ -267,6 +328,193 @@
   const step = (colour, number, title, text) => `<div class="step ${colour}"><span class="badge">${number}</span><b>${title}</b>${text}</div>`;
   const row = (name, what) => `<div class="row"><span class="name">${name}</span><span class="what">${what}</span></div>`;
   const word = (name, meaning) => `<div class="word"><b>${name}</b>${meaning}</div>`;
+</script>
+<script>
+  // Data cards: page.data, a list of { title, lead?, blocks }, drawn after the intro as more intro
+  // blocks. A block is one of
+  //   { kind: "tiles", tiles: [{ label, value, small?, color? }] }
+  //   { kind: "bars", items: [{ label, value }], unit? }           one bar per item, the biggest the longest
+  //   { kind: "split", items: [{ label, value }], unit? }          one whole cut into parts
+  //   { kind: "columns" | "lines", categories: [...], series: [{ name, values }], unit? }
+  //   { kind: "table", columns: [...], rows: [[...]] }             right-aligned where a column is numbers, rowColors? one color per row (rows of one kind alike), rowKinds? {color: name}: the rows are counted per color above the table; every table sorts, filters and charts a column by itself; cells are text, a cell that is only <a href="https://…">text</a> is a link
+  //   { kind: "text", html }
+  // colors: violet, mint, peach, sky, butter, rose. Fixed part.
+  const DATA_COLORS = ["violet", "mint", "peach", "sky", "butter", "rose"];
+  const dataEsc = (text) => String(text ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const dataNumber = (value, unit) => (typeof value === "number" ? value.toLocaleString(document.documentElement.lang) : dataEsc(value)) + (unit ? " " + dataEsc(unit) : "");
+  const dataStrong = (index) => `var(--${DATA_COLORS[index % DATA_COLORS.length]}-strong)`;
+
+  function dataBlock(block) {
+    const unit = block.unit;
+    if (block.kind === "tiles") {
+      return `<div class="d-tiles">${(block.tiles || []).map((tile) => {
+        const color = DATA_COLORS.includes(tile.color) ? ` ${tile.color}` : "";
+        return `<div class="d-tile${color}"><div class="label">${dataEsc(tile.label)}</div><div class="value">${dataEsc(tile.value)}</div>` +
+          `${tile.small ? `<div class="small">${dataEsc(tile.small)}</div>` : ""}</div>`;
+      }).join("")}</div>`;
+    }
+    if (block.kind === "bars") {
+      const rows = block.items || [];
+      const max = Math.max(0, ...rows.map((row) => Number(row.value) || 0)) || 1;
+      return `<div class="d-bars">${rows.map((row) =>
+        `<div class="d-bar"><span>${dataEsc(row.label)}</span><span class="d-track"><i style="width:calc(${(100 * (Number(row.value) || 0)) / max}% - 70px);background:${dataStrong(0)}" title="${dataEsc(row.label)}: ${dataNumber(row.value, unit)}"></i><b>${dataNumber(row.value, unit)}</b></span></div>`).join("")}</div>`;
+    }
+    if (block.kind === "split") {
+      const parts = block.items || [];
+      const total = parts.reduce((sum, part) => sum + (Number(part.value) || 0), 0) || 1;
+      const share = (part) => `${Math.round((100 * (Number(part.value) || 0)) / total)} %`;
+      return `<div class="d-split">${parts.map((part, index) => `<i style="flex:${Number(part.value) || 0};background:${dataStrong(index)}" title="${dataEsc(part.label)}: ${dataNumber(part.value, unit)} (${share(part)})"></i>`).join("")}</div>` +
+        `<div class="d-legend">${parts.map((part, index) => `<span><i style="background:${dataStrong(index)}"></i>${dataEsc(part.label)} <b>${share(part)}</b></span>`).join("")}</div>`;
+    }
+    if (block.kind === "columns" || block.kind === "lines") {
+      const series = block.series || [];
+      const legend = series.length > 1 ? `<div class="d-legend">${series.map((item, index) => `<span><i style="background:${dataStrong(index)}"></i>${dataEsc(item.name)}</span>`).join("")}</div>` : "";
+      return `${legend}<div class="d-chart" data-spec="${dataEsc(JSON.stringify(block))}"></div>`;
+    }
+    if (block.kind === "table") return `<div class="d-tablebox" data-table="${dataTables.push(block) - 1}"></div>`;
+    if (block.kind === "text") return `<div>${block.html || ""}</div>`;
+    return "";
+  }
+
+  // Every table is sortable (click a heading), filterable (the search field, or a kind in the counts above it)
+  // and can chart any column (its ▮ button): numbers as bars per row, other values as how often each comes up.
+  // The chart and the counts follow the rows the filter leaves.
+  const dataTables = [];
+  const dataLink = (value) => String(value ?? "").match(/^\s*<a href="(https?:\/\/[^"<>]+)">([^<>]*)<\/a>\s*$/);  // a whole-cell link is drawn as one
+  const dataPlain = (value) => (dataLink(value) ? dataLink(value)[2] : String(value ?? "")).trim();
+  const dataNum = (value) => Number(dataPlain(value).replace(/[ ,%]/g, ""));
+
+  function wireTable(box) {
+    const block = dataTables[box.dataset.table];
+    const columns = block.columns || [];
+    const rows = (block.rows || []).map((row, at) => ({ row, color: DATA_COLORS.includes((block.rowColors || [])[at]) ? block.rowColors[at] : "" }));
+    const numeric = columns.map((_, index) => rows.length > 0 && rows.some((r) => dataPlain(r.row[index]) !== "")
+      && rows.every((r) => dataPlain(r.row[index]) === "" || !isNaN(dataNum(r.row[index]))));
+    const text = (value) => dataLink(value) ? `<a href="${dataEsc(dataLink(value)[1])}" target="_blank" rel="noopener">${dataEsc(dataLink(value)[2])}</a>` : dataEsc(value ?? "–");
+    const name = (color) => (block.rowKinds || {})[color] || color;
+    const kinds = DATA_COLORS.map((color) => ({ color, count: rows.filter((r) => r.color === color).length })).filter((kind) => kind.count > 0);
+    const state = { sort: -1, dir: 1, filter: "", kind: "", chart: -1 };
+    // Rows of a few kinds are counted here, not by the helper: how many of each, as a bar and a legend; a kind filters.
+    const counts = kinds.length === 0 ? "" :
+      `<div class="d-split">${kinds.map((kind) => `<i style="flex:${kind.count};background:var(--${kind.color}-strong)" title="${dataEsc(name(kind.color))}: ${kind.count}"></i>`).join("")}</div>` +
+      `<div class="d-legend d-kinds">${kinds.map((kind) => `<button type="button" data-kind="${kind.color}" aria-pressed="false" title="${dataEsc(labels.onlyKind)}"><i style="background:var(--${kind.color}-strong)"></i>${dataEsc(name(kind.color))} <b>${kind.count}</b> <small>${Math.round((100 * kind.count) / rows.length)} %</small></button>`).join("")}</div>`;
+    box.innerHTML = counts +
+      `<div class="d-tools"><input type="search" placeholder="${dataEsc(labels.filterRows)}"><span class="d-shown"></span></div><div class="d-colchart"></div>` +
+      `<div class="d-table"><table><thead><tr>${columns.map((column, index) => `<th${numeric[index] ? ` class="d-num"` : ""}><span class="d-th">` +
+        `<button type="button" class="d-sort" data-at="${index}">${dataEsc(dataPlain(column))}<span class="d-arrow"></span></button>` +
+        `<button type="button" class="d-chartbtn" data-at="${index}" aria-pressed="false" title="${dataEsc(labels.chartColumn)}">▮▮</button></span></th>`).join("")}</tr></thead><tbody></tbody></table></div>`;
+    const tbody = box.querySelector("tbody");
+    const update = () => {
+      const query = state.filter.trim().toLowerCase();
+      let shown = rows.filter((r) => (!state.kind || r.color === state.kind) && (!query || r.row.some((value) => dataPlain(value).toLowerCase().includes(query))));
+      if (state.sort >= 0) {
+        const at = state.sort;
+        const empty = (r) => dataPlain(r.row[at]) === "" || dataPlain(r.row[at]) === "-";
+        shown = [...shown].sort((a, b) => empty(a) - empty(b) || state.dir * (numeric[at] ? dataNum(a.row[at]) - dataNum(b.row[at])
+          : dataPlain(a.row[at]).localeCompare(dataPlain(b.row[at]), page.language, { numeric: true, sensitivity: "base" })));
+      }
+      tbody.innerHTML = shown.map((r) => `<tr${r.color ? ` class="${r.color}"` : ""}>${columns.map((_, index) => `<td${numeric[index] ? ` class="d-num"` : ""}>${text(r.row[index])}</td>`).join("")}</tr>`).join("")
+        || `<tr><td colspan="${columns.length}" class="d-none">${dataEsc(labels.noRows)}</td></tr>`;
+      box.querySelector(".d-shown").textContent = shown.length === rows.length ? `${rows.length} ${labels.rows}` : `${shown.length}${labels.of}${rows.length} ${labels.rows}`;
+      box.querySelectorAll(".d-sort").forEach((button) => {
+        const on = Number(button.dataset.at) === state.sort;
+        button.querySelector(".d-arrow").textContent = on ? (state.dir > 0 ? " ▲" : " ▼") : "";
+        button.closest("th").setAttribute("aria-sort", on ? (state.dir > 0 ? "ascending" : "descending") : "none");
+      });
+      box.querySelectorAll("[data-kind]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.kind === state.kind)));
+      box.querySelectorAll(".d-chartbtn").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.at) === state.chart)));
+      const chart = box.querySelector(".d-colchart");
+      if (state.chart < 0) { chart.innerHTML = ""; return; }
+      const at = state.chart;
+      let items;
+      if (numeric[at]) {
+        const label = at === 0 ? -1 : 0;
+        items = shown.filter((r) => dataPlain(r.row[at]) !== "").map((r, index) => ({ label: label < 0 ? String(index + 1) : dataPlain(r.row[label]), value: dataNum(r.row[at]) }))
+          .sort((a, b) => b.value - a.value);
+      } else {
+        const often = new Map();
+        shown.forEach((r) => { const value = dataPlain(r.row[at]) || "–"; often.set(value, (often.get(value) || 0) + 1); });
+        items = [...often].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+      }
+      const cap = 20;
+      chart.innerHTML = `<p class="d-charthead">${dataEsc(dataPlain(columns[at]))}${numeric[at] ? "" : ` · ${dataEsc(labels.howOften)}`}` +
+        `${items.length > cap ? ` · ${dataEsc(labels.top)} ${cap}${labels.of}${items.length}` : ""}</p>` + dataBlock({ kind: "bars", items: items.slice(0, cap) });
+    };
+    box.querySelector("input").addEventListener("input", (event) => { state.filter = event.target.value; update(); });
+    box.addEventListener("click", (event) => {
+      const kind = event.target.closest("[data-kind]");
+      const sort = event.target.closest(".d-sort");
+      const chart = event.target.closest(".d-chartbtn");
+      if (kind) state.kind = state.kind === kind.dataset.kind ? "" : kind.dataset.kind;
+      else if (sort) {
+        const at = Number(sort.dataset.at);
+        if (state.sort !== at) [state.sort, state.dir] = [at, numeric[at] ? -1 : 1];
+        else if (state.dir === (numeric[at] ? -1 : 1)) state.dir = -state.dir;
+        else state.sort = -1;
+      } else if (chart) state.chart = state.chart === Number(chart.dataset.at) ? -1 : Number(chart.dataset.at);
+      else return;
+      update();
+    });
+    update();
+  }
+
+  function dataCards(cards) {
+    return (cards || []).map((card) =>
+      `<section class="intro data"><h2>${dataEsc(card.title)}</h2>${card.lead ? `<p class="data-lead">${dataEsc(card.lead)}</p>` : ""}${(card.blocks || []).map(dataBlock).join("")}</section>`).join("");
+  }
+
+  // Column and line charts, drawn as SVG at their box's width, again when it changes.
+  function drawDataChart(box) {
+    const spec = JSON.parse(box.dataset.spec);
+    const width = box.clientWidth;
+    if (width === 0) return;
+    const height = 220;
+    const categories = spec.categories || [];
+    const series = (spec.series || []).map((item) => ({ ...item, values: (item.values || []).map((value) => (value == null ? null : Number(value))) }));
+    const highest = Math.max(0, ...series.flatMap((item) => item.values.filter((value) => value != null)));
+    const power = 10 ** Math.floor(Math.log10((highest || 1) / 5));
+    const step = [1, 2, 5, 10].find((candidate) => candidate * power >= (highest || 1) / 5) * power;
+    const max = Math.ceil((highest || 1) / step) * step;
+    const format = (value) => dataNumber(value, spec.unit);
+    const pad = { top: 12, bottom: 26, left: Math.max(format(0).length, format(max).length) * 6.8 + 12, right: spec.kind === "lines" ? 64 : 8 };
+    const yOf = (value) => height - pad.bottom - ((height - pad.top - pad.bottom) * value) / max;
+    const inner = width - pad.left - pad.right;
+    let svg = "";
+    for (let value = 0; value <= max + step / 2; value += step) {
+      svg += `<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${yOf(value)}" y2="${yOf(value)}"/><text x="${pad.left - 8}" y="${yOf(value) + 4}" text-anchor="end">${format(value)}</text>`;
+    }
+    const band = inner / Math.max(1, categories.length);
+    const xOf = spec.kind === "lines" ? (index) => pad.left + (inner * index) / Math.max(1, categories.length - 1) : (index) => pad.left + band * index + band / 2;
+    const every = Math.max(1, Math.ceil((Math.max(1, ...categories.map((category) => String(category).length)) * 6.5 + 10) / band));
+    categories.forEach((category, index) => {
+      if (index % every === 0) svg += `<text x="${xOf(index)}" y="${height - 6}" text-anchor="middle">${dataEsc(category)}</text>`;
+    });
+    if (spec.kind === "lines") {
+      series.forEach((item, seriesIndex) => {
+        const points = item.values.map((value, index) => (value == null ? null : `${xOf(index)},${yOf(value)}`)).filter(Boolean);
+        svg += `<polyline points="${points.join(" ")}" fill="none" stroke="${dataStrong(seriesIndex)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+        item.values.forEach((value, index) => {
+          if (value != null) svg += `<circle cx="${xOf(index)}" cy="${yOf(value)}" r="3" fill="${dataStrong(seriesIndex)}"><title>${dataEsc(categories[index])} · ${dataEsc(item.name)}: ${format(value)}</title></circle>`;
+        });
+        const last = item.values.length - 1;
+        if (last >= 0 && item.values[last] != null) svg += `<text class="end" x="${xOf(last) + 8}" y="${yOf(item.values[last]) + 4}">${format(item.values[last])}</text>`;
+      });
+    } else {
+      const count = Math.max(1, series.length);
+      const barWidth = Math.min(28, (band * 0.7) / count);
+      categories.forEach((category, index) => {
+        series.forEach((item, seriesIndex) => {
+          const value = item.values[index] ?? 0;
+          const x = xOf(index) - (count * barWidth + (count - 1) * 2) / 2 + seriesIndex * (barWidth + 2);
+          const top = yOf(value);
+          const barHeight = Math.max(1, height - pad.bottom - top);
+          svg += `<rect x="${x}" y="${top}" width="${barWidth}" height="${barHeight}" rx="3" fill="${dataStrong(seriesIndex)}"><title>${dataEsc(category)} · ${dataEsc(item.name)}: ${format(value)}</title></rect>`;
+        });
+      });
+    }
+    box.innerHTML = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${svg}</svg>`;
+  }
+  const dataResize = new ResizeObserver((entries) => entries.forEach((entry) => drawDataChart(entry.target)));
 </script>
 <script>
   // Page content: the only part a new page changes.
@@ -329,19 +577,29 @@
       takeRecommended: "Alle Empfehlungen übernehmen", reset: "Zurücksetzen", submit: "Absenden",
       sent: "Gesendet", copied: "Nicht gesendet. Kopiert – in den Chat einfügen", recommended: "Empfohlen", later: "Später (d)",
       explain: "Erklär mehr (?)", explainRequest: "Erklär mir diese Frage genauer.",
+      explaining: "Die Sitzung erklärt es; die Erklärung öffnet sich hier.",
       placeholder: "Antwort, Vorschlag oder Anmerkung …", more: "Mehr", less: "Weniger",
       needsAnswer: "Braucht deine Antwort", changed: "Geändert", fresh: "Neu", answeredFlag: "Beantwortet", contents: "Inhalt",
       minimizeAll: "Alle einklappen", maximizeAll: "Alle ausklappen", hide: "Ausblenden", remove: "Löschen", confirmRemove: "Wirklich löschen?",
       of: " von ", answered: " beantwortet", answersTo: "Antworten zu",
+      comment: "Kommentieren", send: "Senden", commentPlaceholder: "Frage, mehr dazu oder was zu tun ist …",
+      commentSent: "An die Sitzung geschickt. Die Seite zeigt es, sobald es erledigt ist.",
+      filterRows: "Zeilen filtern …", rows: "Zeilen", noRows: "Keine Zeile passt.", onlyKind: "Nur diese zeigen (noch einmal: alle)",
+      chartColumn: "Diese Spalte als Diagramm", howOften: "wie oft", top: "die ersten",
     },
     en: {
       takeRecommended: "Take all recommendations", reset: "Reset", submit: "Submit",
       sent: "Sent", copied: "Not sent. Copied – paste into the chat", recommended: "Recommended", later: "Later (d)",
       explain: "Explain more (?)", explainRequest: "Explain this question in more depth.",
+      explaining: "The session is explaining it; the explanation opens here.",
       placeholder: "Answer, suggestion or note …", more: "More", less: "Less",
       needsAnswer: "Needs your answer", changed: "Changed", fresh: "New", answeredFlag: "Answered", contents: "Contents",
       minimizeAll: "Minimize all", maximizeAll: "Maximize all", hide: "Hide", remove: "Delete", confirmRemove: "Really delete?",
       of: " of ", answered: " answered", answersTo: "Answers to",
+      comment: "Comment", send: "Send", commentPlaceholder: "A question, more on this, or what to do …",
+      commentSent: "Sent to the session. The page shows it once it is done.",
+      filterRows: "Filter rows …", rows: "rows", noRows: "No row matches.", onlyKind: "Show only these (again: all)",
+      chartColumn: "Chart this column", howOften: "how often", top: "top",
     },
   };
   const labels = labelsByLanguage[page.language];
@@ -426,7 +684,7 @@
   function explainChip(question) {
     const chip = element({ tag: "button", className: "chip", text: labels.explain });
     chip.type = "button";
-    chip.setAttribute("aria-pressed", String(answerFor(question).choice === "?"));
+    chip.setAttribute("aria-pressed", String(answerFor(question).choice === "?" || question.number in explaining));
     chip.addEventListener("click", () => explain(question));
     return chip;
   }
@@ -438,7 +696,13 @@
     }
     const about = "Question " + question.number + ": " + question.title;
     window.artifactLive.ask({ about, selected: "", comment: labels.explainRequest });
+    // The answer comes as the question's detail on a later page: the card opens it then (questionHead).
+    explaining[question.number] = question.detail || "";
+    localStorage.setItem(explainKey, JSON.stringify(explaining));
+    render();
   }
+  const explainKey = "artifact-explaining:" + page.slug;
+  const explaining = JSON.parse(localStorage.getItem(explainKey) || "{}");  // question number → its detail when asked
 
   function textField(question) {
     const field = element({ tag: "textarea" });
@@ -457,9 +721,16 @@
     const toggle = element({ tag: "button", className: "more", text: labels.more });
     toggle.type = "button";
     const detail = element({ tag: "p", className: "detail", text: question.detail });
-    detail.hidden = true;
+    // asked to explain and the explanation came: open, until closed
+    const explained = question.number in explaining && explaining[question.number] !== question.detail;
+    detail.hidden = !explained;
+    toggle.textContent = detail.hidden ? labels.more : labels.less;
     toggle.addEventListener("click", () => {
       detail.hidden = !detail.hidden;
+      if (question.number in explaining) {
+        delete explaining[question.number];
+        localStorage.setItem(explainKey, JSON.stringify(explaining));
+      }
       toggle.textContent = detail.hidden ? labels.more : labels.less;
     });
     body.append(toggle, detail);
@@ -473,6 +744,9 @@
     body.append(element({ tag: "p", className: "context", text: question.context }));
     if (question.detail) {
       detailToggle({ question, body });
+    }
+    if (question.number in explaining && explaining[question.number] === (question.detail || "")) {
+      body.append(element({ tag: "p", className: "detail explaining", text: labels.explaining }));
     }
     head.append(body);
     return head;
@@ -828,7 +1102,9 @@
 
   document.documentElement.lang = page.language;
   document.title = page.title;
-  document.getElementById("intro").innerHTML = page.intro || "";
+  document.getElementById("intro").innerHTML = (page.intro || "") + dataCards(page.data);
+  document.querySelectorAll(".d-chart").forEach((box) => dataResize.observe(box));
+  document.querySelectorAll(".d-tablebox").forEach(wireTable);
   collectIntroParts();
   document.getElementById("side-title").textContent = labels.contents;
   document.getElementById("side-hide").textContent = labels.hide;
@@ -856,6 +1132,56 @@
     document.querySelector(".toolbar").hidden = true;
     document.querySelector(".bar").hidden = true;
   }
+
+  // Select text, comment on it: in zidev.app (its artifactLive has no comment box of its own; a live server's
+  // client brings one) the comment goes to the session, which answers on this page or does what it says.
+  let commentBox = null;
+  const closeComment = () => { commentBox?.remove(); commentBox = null; };
+  function placeComment(box, rectangle) {
+    closeComment();
+    commentBox = box;
+    document.body.append(box);
+    box.style.left = Math.max(12, Math.min(rectangle.left + scrollX, scrollX + innerWidth - box.offsetWidth - 12)) + "px";
+    box.style.top = rectangle.bottom + scrollY + 8 + "px";
+  }
+  function offerComment() {
+    const selection = getSelection();
+    const selected = selection.toString().trim();
+    if (!window.artifactLive?.zidev || selected.length < 3 || selection.rangeCount === 0) return;
+    const anchor = selection.anchorNode;
+    const inside = anchor.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+    if (inside.closest(".zc-box, textarea, input")) return;
+    const block = inside.closest(".card, section");
+    const about = [block?.querySelector(".number")?.textContent && "Question " + block.querySelector(".number").textContent,
+                   block?.querySelector("h1, h2, h3")?.textContent].filter(Boolean).join(": ") || page.title;
+    const rectangle = selection.getRangeAt(0).getBoundingClientRect();
+    const button = element({ tag: "button", className: "zc-box zc-button", text: labels.comment });
+    button.type = "button";
+    button.addEventListener("click", () => {
+      const box = element({ tag: "div", className: "zc-box zc-composer" });
+      const field = element({ tag: "textarea" });
+      field.placeholder = labels.commentPlaceholder;
+      const send = element({ tag: "button", className: "zc-send", text: labels.send });
+      send.type = "button";
+      send.addEventListener("click", async () => {
+        const comment = field.value.trim();
+        if (comment === "") return;
+        await window.artifactLive.ask({ about, selected, comment });
+        box.replaceChildren(element({ tag: "p", text: labels.commentSent }));
+        setTimeout(closeComment, 3000);
+      });
+      field.addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) send.click(); });
+      box.append(field, send);
+      placeComment(box, rectangle);
+      field.focus();
+    });
+    placeComment(button, rectangle);
+  }
+  document.addEventListener("mouseup", (event) => {
+    if (commentBox?.contains(event.target)) return;
+    closeComment();
+    setTimeout(offerComment, 0);
+  });
 </script>
 </body>
 </html>

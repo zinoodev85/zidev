@@ -32,15 +32,21 @@ right. Claude Code hooks report each session's status to ~/.zidev/status.
   zidev open FILE[:LINE] [--tab]   (inside zidev) show a file in the preview, or as a tab
   zidev open URL [--tab]   (inside zidev) show a page in zidev.app's browser next to Claude, or as a tab
   zidev link URL ["label"]   (inside zidev) list a link of the task (ticket, MR, mail, artifact) under its session
+  zidev status-compare [--fresh] [MODEL[@EFFORT]…]  (in a session) its status page made by haiku and sonnet, side by side, time and euros; --fresh: from scratch
+  zidev status-model [MODEL]  which model makes status pages (haiku, sonnet, opus); with a name, switch
+  zidev status-page [publish]  (in a session) where its status page's content is; publish: draw and publish it after editing
   zidev statusline   (Claude's status line in a session) your own status line, then the session's status link
 """
 
 import calendar
 import collections
 import contextlib
+import copy
+import csv
 import curses
 import fcntl
 import glob
+import html as html_mod
 import http.server
 import json
 import os
@@ -88,7 +94,7 @@ LOG = f"{HOME}/zidev.log"
 # cwd of the Zed tab running zidev: a restored Zed tab starting here re-execs zidev (see README)
 ANCHOR = f"{HOME}/home"
 
-VERSION = "0.1.36"
+VERSION = "0.1.37"
 # the path it was started by, not resolved: a brew symlink (/opt/homebrew/bin/zidev) outlives upgrades,
 # so hooks and key bindings that call it keep working; its files sit next to the real one
 SELF = os.path.abspath(__file__)
@@ -1017,6 +1023,7 @@ You are inside zidev when `ZIDEV_ID` is set: it is your session's id. Your proje
 - Type a message into a session's Claude: `zidev say ZID TEXT` (multiline is one message; a session in standby or
   exited is woken first; a busy Claude queues it).
 - Sessions and their status: `zidev list --json`.
+- Your session's status page (the user comments on it, "Comment on the status page …"): `zidev status-page` says where its content is and how to edit and publish it yourself.
 - The task's important links show under your session in the sidebar; a todo's links and saved mails come by
   themselves. When you publish an artifact, open an MR or find the task's ticket or mail, add it:
   `zidev link URL "short label"`.
@@ -1458,6 +1465,26 @@ class ArtifactsHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")  # a page republished shows at once
         super().end_headers()
 
+    def do_POST(self):
+        """ZL18: a status page's select: POST /zidev-status-<id8>/model {"model": "sonnet@medium"} sets the model and
+        makes that page again. JSON from the page's own origin only: another site cannot send it without asking."""
+        shown = re.fullmatch(r"/zidev-status-([0-9a-f]{8})/model", self.path)
+        origin = self.headers.get("Origin", "")
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1000)))
+            choice = body["model"]
+        except (ValueError, KeyError, TypeError):
+            choice = None
+        zids = [z for z in os.listdir(STATUS_PAGES) if shown and z.startswith(shown[1])] if os.path.isdir(STATUS_PAGES) else []
+        if (not zids or not isinstance(choice, str) or not status_choice_ok(choice)
+                or self.headers.get("Content-Type") != "application/json" or origin not in (f"https://{ARTIFACTS_HOST}", f"https://{ARTIFACTS_HOST}:{ARTIFACTS_PORT}")):
+            self.send_error(400)
+            return
+        set_status_model(choice)
+        run_status_soon(zids[0])
+        self.send_response(204)
+        self.end_headers()
+
     def log_message(self, *a):
         pass
 
@@ -1516,17 +1543,92 @@ STATUS_RELOAD = """<script id="zidev-status-reload">
 </script>
 """
 
-STATUS_MODEL = "haiku"  # ZL13: fast; the page is short and the conversation comes digested
+STATUS_MADE_BAR = """<div id="zidev-status-made" style="position:fixed;right:10px;top:10px;z-index:9;display:flex;gap:6px;
+align-items:center;font:12px -apple-system,sans-serif;color:#666;background:rgba(255,255,255,.92);border:1px solid #ddd;
+border-radius:8px;padding:4px 8px">Made by <select style="font:inherit">__OPTIONS__</select> <span>in __TOOK__</span></div>
+<script>
+// zidev (ZL18): the model that makes status pages, picked here; zidev makes this page again with it
+(() => {
+  const bar = document.getElementById("zidev-status-made"), select = bar.querySelector("select");
+  select.addEventListener("change", async () => {
+    bar.querySelector("span").textContent = "making it again…";
+    const r = await fetch("model", {method: "POST", headers: {"Content-Type": "application/json"},
+                                    body: JSON.stringify({model: select.value})}).catch(() => null);
+    if (!r || !r.ok) bar.querySelector("span").textContent = "zidev did not take it";
+  });
+})();
+</script>
+"""
+
+STATUS_MODEL = "sonnet@medium"  # ZL18: the only one that got the page right from scratch, ~0.3 ct a page
+STATUS_MODELS = ("haiku", "sonnet", "opus")
+STATUS_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+STATUS_CHOICES = ("haiku@low", "haiku@medium", "haiku@high", "sonnet@low", "sonnet@medium", "sonnet@high", "opus@medium")
+STATUS_MADE = f"{HOME}/status-made.json"  # ZL18: per model@effort, how long its last page took and what it cost
+
+
+def status_model():
+    """ZL18: the model@effort that makes status pages: zidev status-model or the page's own select sets it
+    (config.json status_model), else Sonnet at medium effort. A bare name means low effort."""
+    choice = read_json(CONFIG, {}).get("status_model", STATUS_MODEL)
+    return choice if "@" in choice else choice + "@low"
+
+
+def status_choice_ok(choice):
+    name, _, effort = choice.partition("@")
+    return name in STATUS_MODELS and effort in ("",) + STATUS_EFFORTS
+
+
+def set_status_model(choice):
+    config = read_json(CONFIG, {})
+    config["status_model"] = choice if "@" in choice else choice + "@low"
+    write_json(CONFIG, config)
 STATUS_TEMPLATES = f"{HERE}/skills/artifact/templates"
 STATUS_RULES = """You keep the status page of the work done in one Claude Code session current. You get the page's \
 current content and the latest part of the session's conversation; you answer with the page's new content. Write the \
 intro and the figures as plain HTML: the building blocks below show which HTML each one makes; do not call them. Keep it \
 short, what the reader needs at a glance. The page is in English. Only the questions still open, numbered as in the chat. \
-No "Words used below" section: drop it when the current page has one."""
+No "Words used below" section: drop it when the current page has one.
+
+ZL15: page.data holds the important numbers and facts of the work as cards, drawn after the intro: tests passing and failing, files or lines changed, timings before and after, counts found, a comparison, a list of results. Take them from the conversation and the tool results in it, never make one up; keep a card the page has while it still holds, update its numbers, add a card when new data comes up, drop one that no longer matters. Pick the block that shows it best: tiles for two to four headline numbers, bars to compare a few values, split for parts of one whole, columns or lines for values over steps or runs (lines when the order is time), table for rows of several fields (cells are plain text; a link is a whole cell of <a href="https://…">text</a>; when the rows fall into a few kinds, such as same or \
+different, passed or failed, found or not, give rowColors, one color per row, mint for good or same, rose for bad or \
+different, butter for none or unknown, and rowKinds naming each color used, such as {"mint": "Same", "rose": "Different", \
+"butter": "None found"}: the page counts the rows per kind itself and shows how many of each above the table; a table with rowColors always \
+has rowKinds, also when the page you get has none yet), text for one short HTML note. Files the conversation links to come after it, with their content: when one holds a results table, \
+give a table block with file (its path) instead of columns and rows: zidev reads the file and puts its whole table \
+(up to 100 rows) on the page itself; color its rows with rowKinds plus kindColumn (the column that says the kind) and \
+kindCells (per color, the cell texts in that column that mean it, such as {"mint": ["same"], "rose": ["different"], \
+"butter": ["-", "none found"]}). Keep a file table the page has while its file exists. Make the data understandable, not only listed: \
+a results table gets rowColors and rowKinds (so the page shows how many of each kind), and its card's lead says in \
+one or two sentences what the result means, such as which kind is most and what that says. ZL17: the session edits the page itself when the user comments on it; a card or question with "keep": true is \
+the session's, zidev keeps it as it is. Each card has a title (a few words that stay the same round to round) and blocks. No data yet: an empty list."""
 STATUS_SCHEMA = {"type": "object", "required": ["page", "questions"], "properties": {
     "page": {"type": "object", "required": ["title", "pill", "titleHtml", "subline", "intro"], "properties": {
         "title": {"type": "string"}, "pill": {"type": "string"}, "titleHtml": {"type": "string"},
-        "subline": {"type": "string"}, "intro": {"type": "string"}}},
+        "subline": {"type": "string"}, "intro": {"type": "string"},
+        "data": {"type": "array", "items": {"type": "object", "required": ["title", "blocks"], "properties": {
+            "title": {"type": "string"}, "lead": {"type": "string"},
+            "blocks": {"type": "array", "items": {"type": "object", "required": ["kind"], "properties": {
+                "kind": {"enum": ["tiles", "bars", "split", "columns", "lines", "table", "text"]},
+                "unit": {"type": "string"},
+                "tiles": {"type": "array", "items": {"type": "object", "required": ["label", "value"], "properties": {
+                    "label": {"type": "string"}, "value": {"type": "string"}, "small": {"type": "string"},
+                    "color": {"enum": ["violet", "mint", "peach", "sky", "butter", "rose"]}}}},
+                "items": {"type": "array", "items": {"type": "object", "required": ["label", "value"], "properties": {
+                    "label": {"type": "string"}, "value": {"type": "number"}}}},
+                "categories": {"type": "array", "items": {"type": "string"}},
+                "series": {"type": "array", "items": {"type": "object", "required": ["name", "values"], "properties": {
+                    "name": {"type": "string"}, "values": {"type": "array", "items": {"type": "number"}}}}},
+                "columns": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                "rowColors": {"type": "array", "items": {"enum": ["violet", "mint", "peach", "sky", "butter", "rose"]}},
+                "rowKinds": {"type": "object", "properties": {color: {"type": "string"} for color in
+                             ["violet", "mint", "peach", "sky", "butter", "rose"]}, "additionalProperties": False},
+                "file": {"type": "string"}, "kindColumn": {"type": "string"},
+                "kindCells": {"type": "object", "properties": {color: {"type": "array", "items": {"type": "string"}}
+                              for color in ["violet", "mint", "peach", "sky", "butter", "rose"]},
+                              "additionalProperties": False},
+                "html": {"type": "string"}}}}}}}}},
     "questions": {"type": "array", "items": {"type": "object", "required": ["number", "group", "title", "context"],
                                              "properties": {
         "number": {"type": "integer"}, "group": {"type": "string"}, "title": {"type": "string"},
@@ -1547,20 +1649,31 @@ def status_system():
             f"{read('questions.md')}\n\n# The building blocks: the HTML each one makes\n{blocks}")
 
 
-def conversation(transcript, last=40, cap=1500, total=25000):
-    """ZL13: what was said in a session, newest last: its prompts and Claude's text, no tool calls; at most the
-    last 40 messages, each cut at 1500 characters, 25000 in all."""
+def conversation(transcript, last=80, cap=1500, total=30000, tool_cap=600):
+    """ZL13, ZL15: what happened in a session, newest last: its prompts, Claude's text, the tools it ran and what
+    they gave (cut at 600 characters, where the page's data comes from); at most the last 80 entries, each cut at
+    1500 characters, 30000 in all."""
     said = []
     with contextlib.suppress(OSError, TypeError):
         for line in open(transcript, encoding="utf-8", errors="replace"):
             with contextlib.suppress(ValueError, AttributeError, TypeError):
                 row = json.loads(line)
                 content = row["message"]["content"] if row.get("type") in ("user", "assistant") else None
-                parts = [content] if isinstance(content, str) else [
-                    block.get("text", "") for block in content or [] if block.get("type") == "text"]
-                text = "\n".join(parts).strip()
-                if text:
-                    said.append(f"{'USER' if row['type'] == 'user' else 'CLAUDE'}: {text[:cap]}")
+                if isinstance(content, str):
+                    content = [{"type": "text", "text": content}]
+                who = "USER" if row["type"] == "user" else "CLAUDE"
+                for block in content or []:
+                    kind = block.get("type")
+                    if kind == "text" and block.get("text", "").strip():
+                        said.append(f"{who}: {block['text'].strip()[:cap]}")
+                    elif kind == "tool_use":
+                        said.append(f"TOOL {block.get('name')}: {json.dumps(block.get('input'), ensure_ascii=False)[:300]}")
+                    elif kind == "tool_result":
+                        out = block.get("content")
+                        out = out if isinstance(out, str) else "\n".join(
+                            part.get("text", "") for part in out or [] if part.get("type") == "text")
+                        if out.strip():
+                            said.append(f"TOOL RESULT: {out.strip()[:tool_cap]}")
     kept, size = [], 0
     for text in reversed(said[-last:]):
         size += len(text)
@@ -1570,17 +1683,144 @@ def conversation(transcript, last=40, cap=1500, total=25000):
     return "\n\n".join(kept)
 
 
-def status_prompt(zid, folder):
-    """ZL9: the page as it is now and what the session said lately."""
-    content = read_json(f"{folder}/content.json", None)
+def status_prompt(zid, folder, fresh=False):
+    """ZL9: the page as it is now and what the session said lately. ZL18: fresh, as if there were no page yet."""
+    content = None if fresh else read_json(f"{folder}/content.json", None)
     now = json.dumps(content, ensure_ascii=False) if content else "none yet, this is the first page"
     talk = conversation(read_status(zid).get("transcript")) or "(nothing said yet)"
-    return f"Today: {time.strftime('%Y-%m-%d')}.\n\nThe page's current content: {now}\n\nThe conversation, its latest part:\n\n{talk}"
+    files = "".join(f"\n\nFile {path}:\n\n{text}" for path, text in linked_files(talk))
+    return (f"Today: {time.strftime('%Y-%m-%d')}.\n\nThe page's current content: {now}\n\nThe conversation, its latest "
+            f"part:\n\n{talk}{files}")
+
+
+def linked_files(talk, last=3, cap=4000):
+    """ZL15: the result files the conversation links to (file:// links, absolute paths), the last 3 that exist,
+    each cut at 4000 characters: the page's tables come from them, not only from the rows said in the chat. zidev
+    puts a file's whole table on the page itself, so the helper needs its start only (ZL18: what it costs).
+    Not the status pages' own files (ZL17: the session edits them): the page is no result."""
+    found = []
+    for path in re.findall(r"(?:file://|(?<![\w/.]))(/[^\s)\]\"'`<>]+\.(?:md|csv|tsv|txt|json))\b", talk):
+        path = urllib.parse.unquote(path)
+        if path.startswith((STATUS_PAGES, ARTIFACTS)):
+            continue
+        if path in found:
+            found.remove(path)
+        found.append(path)
+    kept = []
+    for path in reversed(found):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            with open(path, encoding="utf-8") as f:
+                kept.insert(0, (path, f.read(cap)))
+        if len(kept) == last:
+            break
+    return kept
+
+
+def file_table(path, cap=100):
+    """ZL15: the first table in a results file (a markdown table, else CSV or TSV): its columns and up to 100 rows,
+    markdown links made into the page's link cells. None when it has none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(2_000_000)
+    except (OSError, UnicodeDecodeError):
+        return None
+    link = lambda cell: re.sub(r"^\[([^\]]*)\]\((https?://[^)\s]+)\)$",
+                               lambda m: f'<a href="{html_mod.escape(m[2])}">{html_mod.escape(m[1])}</a>', cell)
+    lines = [l.strip() for l in text.splitlines()]
+    for at in range(len(lines) - 1):
+        if lines[at].startswith("|") and re.fullmatch(r"\|?(\s*:?-+:?\s*\|)+\s*:?-*:?\s*", lines[at + 1]):
+            split = lambda l: [c.strip() for c in re.split(r"(?<!\\)\|", l.strip().strip("|"))]
+            rows = []
+            for l in lines[at + 2:]:
+                if not l.startswith("|"):
+                    break
+                rows.append([link(c) for c in split(l)])
+            return split(lines[at]), rows[:cap]
+    if path.endswith((".csv", ".tsv")):
+        rows = list(csv.reader(text.splitlines(), delimiter="\t" if path.endswith(".tsv") else ","))
+        if rows:
+            return rows[0], [[link(c) for c in r] for r in rows[1:cap + 1]]
+    return None
+
+
+def fill_file_tables(content, before=None):
+    """ZL15: table blocks that name a file get the file's table and their rows colored by kindCells, here and not
+    by the helper (it copies and counts big tables badly). A file table the helper dropped comes back while the
+    file is there."""
+    cards = content["page"].setdefault("data", [])
+    named = {b.get("file") for c in cards for b in c.get("blocks", [])}
+    for card in (before or {}).get("page", {}).get("data", []):
+        files = [b.get("file") for b in card.get("blocks", []) if b.get("kind") == "table" and b.get("file")]
+        if files and not set(files) & named and all(os.path.isfile(f) for f in files):
+            cards.append(card)
+    shown = copy.deepcopy(content)
+    for block in (b for c in shown["page"]["data"] for b in c.get("blocks", [])):
+        table = block.get("kind") == "table" and block.get("file") and file_table(block["file"])
+        if not table:
+            continue
+        block["columns"], block["rows"] = table
+        cells = {color: {v.strip().lower() for v in values} for color, values in (block.get("kindCells") or {}).items()}
+        for color, name in (block.get("rowKinds") or {}).items():
+            cells.setdefault(color, set()).add(name.strip().lower())
+        lower = [c.strip().lower() for c in block["columns"]]
+        at = lower.index(block["kindColumn"].strip().lower()) if (block.get("kindColumn") or "").strip().lower() in lower else len(lower) - 1
+        if cells:
+            plain = lambda cell: re.sub(r"<[^>]+>", "", cell).strip().lower()
+            block["rowColors"] = [next((color for color, v in cells.items() if len(row) > at and plain(row[at]) in v), "")
+                                  for row in block["rows"]]
+    return shown
+
+
+def keep_session_edits(content, before):
+    """ZL17: what the session wrote on its page itself (a card or question with "keep": true) stays as it wrote
+    it: such a card where the helper had it (or added at the end), such a question while the helper still has it."""
+    kept = {c["title"]: c for c in (before or {}).get("page", {}).get("data", []) if c.get("keep") and c.get("title")}
+    cards = content["page"].setdefault("data", [])
+    cards[:] = [kept.pop(c.get("title"), c) for c in cards] + list(kept.values())
+    asked = {q.get("number"): q for q in (before or {}).get("questions", []) if q.get("keep")}
+    content["questions"] = [asked.get(q.get("number"), q) for q in content.get("questions", [])]
+    return content
+
+
+STATUS_EDIT_HELP = """This session has a status page{url}: it shows the user the work's state, data and open \
+questions. Its content is {path} (page: title, pill, titleHtml, subline, intro HTML, data cards [{{title, lead, \
+blocks}}]; questions [{{number, group, title, context, detail, figure, options}}]). A background helper rewrites it \
+from this conversation after each turn. When the user comments on the page ("Comment on the status page, at …") or \
+asks to change it, edit that file yourself, then run `zidev status-page publish` (it checks the file, draws and \
+publishes it; the open page reloads). Put "keep": true on each card or question you wrote or changed, so the helper \
+leaves it as you wrote it. Asked to explain a question: write the explanation into its "detail". The building \
+blocks a card can use: `zidev status-page`."""
+
+
+def status_edit_help(zid):
+    """ZL17: what the session is told about its status page, so it can edit it."""
+    return STATUS_EDIT_HELP.format(url=f" ({status_url(zid)})", path=f"{STATUS_PAGES}/{zid}/content.json")
+
+
+def cmd_status_page(args):
+    """ZL17: zidev status-page [publish]: about this session's status page; publish draws content.json (edited by
+    the session) into the page and publishes it."""
+    zid = os.environ.get("ZIDEV_ID") or sys.exit("zidev status-page: only inside a zidev session")
+    folder = f"{STATUS_PAGES}/{zid}"
+    if args[:1] != ["publish"]:
+        with open(f"{STATUS_TEMPLATES}/questions.html", encoding="utf-8") as f:
+            blocks = re.search(r"  // Data cards:.*?// colors:[^\n]*", f.read(), re.S)[0]
+        print(status_edit_help(zid) + "\n\n" + re.sub(r"(?m)^  // ?", "", blocks))
+        return
+    try:
+        content = read_json(f"{folder}/content.json", None) or sys.exit(f"no page content yet: {folder}/content.json")
+        page = render_status(zid, fill_file_tables(content))
+    except (KeyError, TypeError, AttributeError) as e:
+        sys.exit(f"{folder}/content.json does not fit the page: {type(e).__name__} {e}")
+    with open(f"{folder}/index.html", "w", encoding="utf-8") as f:
+        f.write(page)
+    publish_status(zid)
+    print(f"published {status_url(zid)}")
 
 
 def render_status(zid, content):
     """ZL9: the status page: the skill's questions page with only its content block changed, as the template says."""
-    with open(f"{STATUS_TEMPLATES}/questions.html", encoding="utf-8") as f:
+    with open(STATUS_TEMPLATES + "/questions.html", encoding="utf-8") as f:
         html = f.read()
     page = {**content["page"], "slug": status_slug(zid), "language": "en"}
     as_js = lambda value: json.dumps(value, ensure_ascii=False).replace("</", "<\\/")  # no </script> inside
@@ -1616,6 +1856,10 @@ def publish_status(zid):
     if 'id="zidev-status-reload"' not in html:
         with open(page, "a", encoding="utf-8") as f:
             f.write(STATUS_RELOAD)
+    made = read_json(f"{STATUS_PAGES}/{zid}/made.json", None)
+    if made and 'id="zidev-status-made"' not in html:
+        with open(page, "a", encoding="utf-8") as f:
+            f.write(status_made_bar(zid, made))
     served = f"{ARTIFACTS}/{status_slug(zid)}/index.html"
     os.makedirs(os.path.dirname(served), exist_ok=True)
     shutil.copyfile(page, served + ".new")
@@ -1653,33 +1897,138 @@ def cmd_status_run(zid):
                 publish_status(zid)
 
 
-def run_status_helper(zid):
-    """ZL9, ZL13: the status helper: one Claude answer (Haiku, no tools, no MCP, nothing saved), outside zidev,
-    with the page's new content in a fixed shape; zidev puts it into the template. False when it gave none."""
+# ZL18: what a list-price dollar of Claude really costs on the flat plan, as Firma counts it (firma/company/budget/
+# real.py, B9): 100 € a month, and 9.30 list dollars use 1 % of a week. config.json usd_eur overrides it.
+USD_EUR = 100 * 12 / 52 / 100 / 9.30
+
+
+def run_status_helper(zid, choice=None, out=None, fresh=False):
+    """ZL9, ZL13, ZL15: the status helper: one Claude answer (Haiku, no tools, no MCP, nothing saved), outside zidev,
+    with the page's new content in a fixed shape; zidev puts it into the template. False when it gave none.
+    ZL18: model and out (a folder for the page) make a trial page for comparing, the session's page untouched;
+    fresh: made from scratch, without the page as it is; choice: model@effort, else status_model(). How long it
+    took and what it cost go to made.json and STATUS_MADE. No settings (CLAUDE.md, memory): less input, less cost."""
     s, folder = session_of(zid), f"{STATUS_PAGES}/{zid}"
     if not s:
         return False
-    args = [claude_bin(), "-p", "--model", STATUS_MODEL, "--effort", "low", "--tools", "", "--disable-slash-commands",
-            "--strict-mcp-config", "--no-session-persistence", "--output-format", "json",
+    choice = choice or status_model()
+    model, _, effort = choice.partition("@")
+    start = time.time()
+    args = [claude_bin(), "-p", "--model", model, "--effort", effort or "low", "--tools", "", "--disable-slash-commands",
+            "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json",
             "--json-schema", json.dumps(STATUS_SCHEMA), "--system-prompt", status_system()]
     env = {k: v for k, v in os.environ.items() if k not in ("ZIDEV_ID", "TMUX_PANE")}  # not a zidev session
     try:
-        r = subprocess.run(args, cwd=s["cwd"], env=env, input=status_prompt(zid, folder), capture_output=True,
+        r = subprocess.run(args, cwd=s["cwd"], env=env, input=status_prompt(zid, folder, fresh), capture_output=True,
                            text=True, timeout=300)
-        content = json.loads(r.stdout)["structured_output"]
-        page = render_status(zid, content)
+        answer = json.loads(r.stdout)
+        content = answer["structured_output"]
+        before = None if fresh else read_json(f"{folder}/content.json", None)
+        page = render_status(zid, fill_file_tables(keep_session_edits(content, before), before))
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
         log(f"status page {zid}: the helper gave no page: {type(e).__name__} {e}")
         return False
-    write_json(f"{folder}/content.json", content)
-    with open(f"{folder}/index.html", "w", encoding="utf-8") as f:
+    os.makedirs(out or folder, exist_ok=True)
+    usd = answer.get("total_cost_usd")
+    made = {"model": choice, "seconds": round(time.time() - start), "usd": usd, "at": time.time()}
+    write_json(f"{out or folder}/made.json", {**made, "usage": answer.get("usage")})
+    write_json(STATUS_MADE, {**read_json(STATUS_MADE, {}), choice: made})
+    write_json(f"{out or folder}/content.json", content)
+    with open(f"{out or folder}/index.html", "w", encoding="utf-8") as f:
         f.write(page)
     return True
 
 
-def cmd_page_say(pane, text):
-    """ZL12: what a page sent (its answers, a question about it), typed into the Claude of the session it belongs to."""
-    zid = zid_of_pane(pane)
+STATUS_COMPARE = """<!doctype html><html><head><meta charset="utf-8"><title>Status page: {names}</title>
+<style>
+  body {{ margin: 0; font: 14px -apple-system, sans-serif; color: #333; display: flex; flex-direction: column;
+         height: 100vh; }}
+  header {{ padding: 8px 14px; border-bottom: 1px solid #ddd; }}
+  main {{ flex: 1; display: grid; grid-template-columns: repeat({n}, 1fr); min-height: 0; }}
+  section {{ display: flex; flex-direction: column; border-left: 1px solid #ddd; min-width: 0; }}
+  section:first-child {{ border-left: 0; }}
+  h2 {{ margin: 0; padding: 8px 14px; font-size: 14px; background: #f6f6f4; }}
+  h2 small {{ font-weight: normal; color: #777; }}
+  code {{ background: #eee; padding: 1px 5px; border-radius: 4px; }}
+  iframe {{ flex: 1; border: 0; width: 100%; }}
+</style></head><body>
+<header>The same conversation, made into the status page by each model (low effort unless @), {how}. Making them now: <b>{now}</b>.
+To use one: <code>zidev status-model &lt;name&gt;</code>. Made again: <code>zidev status-compare</code>, from scratch: <code>zidev status-compare --fresh</code>.</header>
+<main>{panes}</main></body></html>
+"""
+
+
+def cmd_status_compare(args):
+    """ZL18: zidev status-compare [--fresh] [MODEL[@EFFORT]…]: this session's status page made by each model (default
+    haiku, sonnet; effort low) from the same input, shown side by side on one page, each with how long it took and
+    what it cost in euros. --fresh: each makes it from scratch, not from the page as it is."""
+    zid = os.environ.get("ZIDEV_ID") or sys.exit("zidev status-compare: only inside a zidev session")
+    fresh = "--fresh" in args
+    models = [a for a in args if a != "--fresh"] or ["haiku", "sonnet"]
+    if bad := [m for m in models if not status_choice_ok(m)]:
+        sys.exit(f"not a model: {' '.join(bad)} (one of {', '.join(STATUS_MODELS)}, @ one of {', '.join(STATUS_EFFORTS)})")
+    folder, slug = f"{STATUS_PAGES}/{zid}", status_slug(zid)
+    took = {}
+
+    def make(model):
+        made = run_status_helper(zid, model, f"{folder}/compare/{model}", fresh)
+        took[model] = made_text(read_json(f"{folder}/compare/{model}/made.json", {})) if made else "gave no page"
+    threads = [threading.Thread(target=make, args=(m,)) for m in models]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    for m in models:
+        page = f"{folder}/compare/{m}/index.html"
+        if os.path.exists(page) and took[m] != "gave no page":
+            os.makedirs(f"{ARTIFACTS}/{slug}-{m}", exist_ok=True)
+            shutil.copyfile(page, f"{ARTIFACTS}/{slug}-{m}/index.html")
+    panes = "".join(f'<section><h2>{m} <small>{took[m]}</small></h2><iframe src="../{slug}-{m}/"></iframe></section>'
+                    for m in models)
+    os.makedirs(f"{ARTIFACTS}/{slug}-compare", exist_ok=True)
+    with open(f"{ARTIFACTS}/{slug}-compare/index.html", "w", encoding="utf-8") as f:
+        f.write(STATUS_COMPARE.format(names=" vs ".join(models), n=len(models), now=status_model(), panes=panes,
+                                      how="each from scratch" if fresh else "each from the page as it is"))
+    ensure_artifacts_server()
+    url = f"https://{ARTIFACTS_HOST}/{slug}-compare/"
+    print(url + "  " + ", ".join(f"{m}: {took[m]}" for m in models))
+
+
+def cmd_status_model(args):
+    """ZL18: zidev status-model [MODEL]: which model makes status pages; with a name, use that one from now on."""
+    if args:
+        if not status_choice_ok(args[0]):
+            sys.exit(f"not a model: {args[0]} (one of {', '.join(STATUS_MODELS)}, @ one of {', '.join(STATUS_EFFORTS)})")
+        set_status_model(args[0])
+    print(status_model())
+
+
+def status_made_bar(zid, made):
+    """ZL18: the corner of the status page: which model made it, how long it took and what it cost; a select picks
+    the model, each choice with what its last page took and cost."""
+    known = read_json(STATUS_MADE, {})
+    now, last = status_model(), made.get("model")
+    options = "".join(
+        f'<option value="{c}"{" selected" if c == now else ""}>{c.replace("@", " ")}'
+        f'{" · " + made_text(known[c]) if c in known else ""}</option>'
+        for c in dict.fromkeys(STATUS_CHOICES + (now,)))
+    took = html_mod.escape(made_text(made) + (f" by {last.replace('@', ' ')}" if last and last != now else ""))
+    return STATUS_MADE_BAR.replace("__OPTIONS__", options).replace("__TOOK__", took)
+
+
+def made_text(made):
+    """ZL18: "31 s, 0.33 ct": how long a status page took to make and what it really cost, in euro cents."""
+    usd = made.get("usd")
+    cents = usd * float(read_json(CONFIG, {}).get("usd_eur", USD_EUR)) * 100 if isinstance(usd, (int, float)) else None
+    return f"{made.get('seconds', 0):.0f} s" + (f", {cents:.2f} ct" if cents is not None else "")
+
+
+def cmd_page_say(pane, text, url=""):
+    """ZL12: what a page sent (its answers, a question about it), typed into the Claude of the session it belongs to:
+    a status page's own session (its address says which, ZL16), else the session of the pane it is shown in."""
+    shown = re.search(r"/zidev-status-([0-9a-f]{8})", url)
+    owners = [os.path.basename(p) for p in glob.glob(f"{STATUS_PAGES}/{shown[1]}*")] if shown else []
+    zid = owners[0] if len(owners) == 1 else zid_of_pane(pane)
     if zid:
         cmd_say([zid, text])
 
@@ -5071,6 +5420,10 @@ def cmd_hook():
         st["transcript"] = ev["transcript_path"]
     if name == "UserPromptSubmit" and not st.get("prompt"):
         st["prompt"] = " ".join(str(ev.get("prompt", "")).split())[:80]
+    if (name == "UserPromptSubmit" and re.search(r"status ?page|statusseite", str(ev.get("prompt", "")), re.I)
+            and os.path.isdir(f"{STATUS_PAGES}/{zid}")):  # ZL17: the session knows its page and edits it itself
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                 "additionalContext": status_edit_help(zid)}}))
     if state:
         change_state(zid, st, state, detail)
     write_json(path, st)
@@ -6500,7 +6853,7 @@ FAKE_CLAUDE = """#!/bin/sh
 [ "$1" = --version ] && { echo "fake 1.0"; exit 0; }  # doctor asks: no wait
 echo "$@" >> "$ZIDEV_HOME/claude-args"
 case " $* " in *" -p "*) echo "$ZIDEV_ID" > "$ZIDEV_HOME/helper-zidev-id"; cat > "$ZIDEV_HOME/helper-input"
-  echo '{"structured_output": {"page": {"title": "T", "pill": "Updated", "titleHtml": "Status of the work", "subline": "s", "intro": ""}, "questions": []}}'; exit 0;; esac
+  echo '{"structured_output": {"page": {"title": "T", "pill": "Updated", "titleHtml": "Status of the work", "subline": "s", "intro": "", "data": [{"title": "Tests", "blocks": [{"kind": "tiles", "tiles": [{"label": "Passing", "value": "41"}]}, {"kind": "columns", "categories": ["run 1", "run 2"], "series": [{"name": "s", "values": [3, 5]}]}]}]}, "questions": []}, "total_cost_usd": 0.01}'; exit 0;; esac
 echo "$CLAUDE_CODE_NO_FLICKER" > "$ZIDEV_HOME/claude-flicker"
 echo "fake claude $*"
 printf '{"hook_event_name":"SessionStart","session_id":"%s"}' "$ZIDEV_TEST_CID" | "$ZIDEV_SELF" hook
@@ -8458,6 +8811,11 @@ esac
             check("ZL12: page-say: the text goes into the Claude of the pane's session",
                   z("page-say", f"{wins()[zid5]}.1", "Answers: 10c").returncode == 0
                   and wait(lambda: b"Answers: 10c" in got5()))
+            os.makedirs(f"{home}/status-pages/{zid5}", exist_ok=True)
+            check("ZL16: page-say from a status page goes to that page's session, whatever pane shows it",
+                  z("page-say", "%999", "Comment: 5x", f"https://artifacts.local.de/zidev-status-{zid5[:8]}/").returncode == 0
+                  and wait(lambda: b"Comment: 5x" in got5()))
+            shutil.rmtree(f"{home}/status-pages/{zid5}")  # zid5 has no status page: no helper runs for it later
             check("say: no such session exits 3 with a message", (lambda r: r.returncode == 3 and "no session" in r.stderr)(z("say", "nope", "x")))
             zid6 = json.loads(z("new", proj5, "--json", "--env", "ZIDEV_TEST_SAY=2").stdout)["id"]
             wait(lambda: zid6 in wins())
@@ -8621,14 +8979,24 @@ esac
             z("open", f"https://artifacts.local.de/zidev-status-{zs[:8]}/", extra={"TMUX_PANE": claude, "ZIDEV_PUBLISH": f"{root}/publish"})
             published = lambda: open(f"{root}/published").read() if os.path.exists(f"{root}/published") else ""
             page_now = lambda: open(f"{root}/published.html").read()
-            check("ZL8: opening the status link: a page there at once, the helper starts on Haiku",
+            check("ZL8: opening the status link: a page there at once, the helper starts on Sonnet at medium effort",
                   f"zidev-status-{zs[:8]} --project zidev --type status" in published()
                   and "being made" in open(f"{root}/published-all.html").read()
-                  and wait(lambda: "-p --model haiku" in open(f"{home}/claude-args").read())
+                  and wait(lambda: "-p --model sonnet --effort medium" in open(f"{home}/claude-args").read())
                   and open(f"{home}/helper-zidev-id").read().strip() == "")
             check("ZL9: its answer goes into the status template: the page published",
                   wait(lambda: published().count("--local") == 2) and wait(lambda: "Status of the work" in page_now())
                   and "Wörter, die unten vorkommen" not in page_now() and "const questions = [];" in page_now())
+            check("ZL15: a results table is summed up: the page counts its rows per kind (rowKinds) above it",
+                  "the page counts the rows per kind itself" in STATUS_RULES and "rowKinds" in page_now()
+                  and "const kinds = DATA_COLORS.map" in page_now())
+            check("ZL15: every table sorts, filters and charts a column, in the page itself",
+                  "function wireTable" in page_now() and "d-chartbtn" in page_now() and 'type="search"' in page_now())
+            check("ZL16: select text on the status page, comment: the page has the comment box for zidev.app",
+                  "window.artifactLive?.zidev" in page_now() and "zc-composer" in page_now()
+                  and "artifactLive.ask({ about, selected, comment })" in page_now())
+            check("ZL15: the helper's data cards are on the page, drawn by the template",
+                  '"kind": "tiles"' in page_now() and '"kind": "columns"' in page_now() and "function dataCards" in page_now())
             z("hook", stdin=json.dumps({"hook_event_name": "Stop"}), extra={"ZIDEV_ID": zs, "ZIDEV_NOTIFY": "log", "ZIDEV_PUBLISH": f"{root}/publish"})
             check("ZL9: a finished turn runs the helper again, with the page as it is",
                   wait(lambda: published().count("--local") == 3)
@@ -8646,8 +9014,73 @@ esac
             time.sleep(1.2)  # the last run is a while ago
             with open(talk, "w") as f:
                 f.write(json.dumps({"type": "user", "message": {"content": "item 8 is done"}}) + "\n")
+                f.write(json.dumps({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "content": [{"type": "text", "text": "102 passed, 3 failed"}]}]}}) + "\n")
             check("ZL9: the session said more, no Stop: its sidebar has the page made again",
                   wait(lambda: published().count("--local") == 4, 20) and "item 8 is done" in open(f"{home}/helper-input").read())
+            check("ZL15: the helper gets the tool results too, where the page's numbers come from",
+                  "TOOL RESULT: 102 passed, 3 failed" in open(f"{home}/helper-input").read())
+            results = f"{root}/results.md"
+            with open(results, "w") as f:
+                f.write("Found 2 of 3\n\n| Product | same/different |\n|---|---|\n| [a.com](https://a.com) | same |\n"
+                        "| b.com | different |\n| c.com | - |\n")
+            card = {"title": "Product by product", "blocks": [{"kind": "table", "file": results, "kindColumn": "same/different",
+                    "kindCells": {"butter": ["-"]}, "rowKinds": {"mint": "Same", "rose": "Different", "butter": "None found"}}]}
+            dropped = {"page": {"data": []}}
+            shown = fill_file_tables(dropped, {"page": {"data": [card]}})["page"]["data"]
+            own = f"{STATUS_PAGES}/selftest-{os.getpid()}/content.json"
+            os.makedirs(os.path.dirname(own), exist_ok=True)
+            write_json(own, {"page": {}})
+            check("ZL15: the status page's own content.json, named in the chat, is not a result file for the helper",
+                  linked_files(f"edited {own} and {results}") == [(results, open(results).read())])
+            shutil.rmtree(os.path.dirname(own))
+            check("ZL15: a table naming a results file gets the file's whole table from zidev, rows colored by kind; "
+                  "the helper dropping it does not take it off the page",
+                  len(shown) == 1 and shown[0]["blocks"][0]["rows"][0][0] == '<a href="https://a.com">a.com</a>'
+                  and shown[0]["blocks"][0]["rowColors"] == ["mint", "rose", "butter"]
+                  and "rows" not in dropped["page"]["data"][0]["blocks"][0])
+            told = lambda prompt: z("hook", stdin=json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": prompt}),
+                                    extra={"ZIDEV_ID": zs}).stdout
+            context = json.loads(told("Comment on the status page, at “Tests”, on the text “3 failed”: why?") or "{}")
+            check("ZL17: a prompt about the status page tells the session where the page is and how to edit it",
+                  f"{home}/status-pages/{zs}/content.json" in context["hookSpecificOutput"]["additionalContext"]
+                  and "zidev status-page publish" in context["hookSpecificOutput"]["additionalContext"]
+                  and told("item 9 next") == "")
+            edited = read_json(f"{home}/status-pages/{zs}/content.json", None)
+            edited["page"].setdefault("data", []).append(
+                {"title": "Why 3 failed", "keep": True, "blocks": [{"kind": "text", "html": "<p>edited by the session</p>"}]})
+            with open(f"{home}/status-pages/{zs}/content.json", "w") as f:
+                json.dump(edited, f)
+            sent = z("status-page", "publish", extra={"ZIDEV_ID": zs, "ZIDEV_PUBLISH": f"{root}/publish"})
+            helper_again = keep_session_edits({"page": {"data": [{"title": "Why 3 failed", "blocks": []},
+                                                                 {"title": "Tests", "blocks": []}]}, "questions": []}, edited)
+            check("ZL17: the session edits content.json, zidev status-page publish puts it on the page; "
+                  "the helper keeps what the session marked keep",
+                  sent.returncode == 0 and "edited by the session" in page_now()
+                  and helper_again["page"]["data"][0].get("keep") and len(helper_again["page"]["data"]) == 2)
+            compared = z("status-compare", "--fresh", "haiku", "sonnet@high", extra={"ZIDEV_ID": zs})
+            side = f"{home}/artifacts/zidev-status-{zs[:8]}-compare/index.html"
+            check("ZL18: zidev status-compare makes the page with haiku and sonnet@high from the same input, side by side; --fresh from scratch",
+                  compared.returncode == 0 and os.path.exists(side)
+                  and '<iframe src="../zidev-status-%s-haiku/">' % zs[:8] in open(side).read()
+                  and '<iframe src="../zidev-status-%s-sonnet@high/">' % zs[:8] in open(side).read()
+                  and "--model sonnet --effort high" in open(f"{home}/claude-args").read() and "0.02 ct" in open(side).read() and "each from scratch" in open(side).read()
+                  and "first page" in open(f"{home}/helper-input").read()
+                  and z("status-model", "sonnet").stdout == "sonnet@low\n" and z("status-model", "gpt").returncode != 0)
+            z("status-model", "sonnet@medium")
+            pick = lambda model, origin: subprocess.run(
+                ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--resolve", f"{ARTIFACTS_HOST}:{port}:127.0.0.1",
+                 "--cacert", f"{home}/tls/ca.pem", "-H", "Content-Type: application/json", "-H", f"Origin: {origin}",
+                 "-d", json.dumps({"model": model}), f"https://{ARTIFACTS_HOST}:{port}/zidev-status-{zs[:8]}/model"],
+                capture_output=True, text=True).stdout
+            bar = page_now()
+            check("ZL18: the status page says which model made it, in how long, for how much; its select picks the model "
+                  "(from the page only) and zidev makes the page again with it",
+                  'id="zidev-status-made"' in bar and '<option value="sonnet@medium" selected>sonnet medium · ' in bar
+                  and "0.02 ct" in bar and pick("haiku@high", "https://evil.example") == "400"
+                  and pick("haiku@high", f"https://{ARTIFACTS_HOST}:{port}") == "204"
+                  and read_json(f"{home}/config.json", {}).get("status_model") == "haiku@high"
+                  and wait(lambda: "--model haiku --effort high" in open(f"{home}/claude-args").read()))
         if part("doctor"):
             check("doctor runs", "tools" in z("doctor").stdout)
             os.makedirs(f"{root}/brokenbin", exist_ok=True)
@@ -8759,7 +9192,13 @@ def main():
     elif cmd == "statusline":
         cmd_statusline()
     elif cmd == "page-say":
-        cmd_page_say(args[1], args[2])
+        cmd_page_say(*args[1:4])
+    elif cmd == "status-page":
+        cmd_status_page(args[1:])
+    elif cmd == "status-compare":
+        cmd_status_compare(args[1:])
+    elif cmd == "status-model":
+        cmd_status_model(args[1:])
     elif cmd == "status-run":
         cmd_status_run(args[1])
     elif cmd == "artifacts-serve":
